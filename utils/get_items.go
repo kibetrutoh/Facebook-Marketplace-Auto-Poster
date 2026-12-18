@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -30,18 +32,37 @@ type HouseRental struct {
 	Description string
 }
 
+type VehicleListing struct {
+	Images       []string
+	VehicleType  string
+	Location     string
+	Year         string
+	Make         string
+	Model        string
+	Mileage      string
+	Price        string
+	BodyStyle    string
+	CleanTitle   bool
+	Condition    string
+	FuelType     string
+	Transmission string
+	Description  string
+}
+
 type ListingType string
 
 const (
-	ListingItems  ListingType = "items"
-	ListingHouses ListingType = "houses"
+	ListingItems    ListingType = "items"
+	ListingHouses   ListingType = "houses"
+	ListingVehicles ListingType = "vehicles"
 )
 
 type Listing struct {
-	Type   ListingType
-	Folder string
-	Item   Item
-	Rental HouseRental
+	Type    ListingType
+	Folder  string
+	Item    Item
+	Rental  HouseRental
+	Vehicle VehicleListing
 }
 
 var listingInfoKeys = map[string]struct{}{
@@ -51,6 +72,16 @@ var listingInfoKeys = map[string]struct{}{
 	"number_of_bathrooms": {},
 	"price_per_month":     {},
 	"location":            {},
+	"vehicle_type":        {},
+	"year":                {},
+	"make":                {},
+	"model":               {},
+	"mileage":             {},
+	"body_style":          {},
+	"clean_title":         {},
+	"vehicle_condition":   {},
+	"fuel_type":           {},
+	"transmission":        {},
 	"title":               {},
 	"price":               {},
 	"category":            {},
@@ -103,6 +134,8 @@ func GetListings(path string) ([]Listing, error) {
 		imageLimit := 6
 		if listingType == ListingHouses {
 			imageLimit = 50
+		} else if listingType == ListingVehicles {
+			imageLimit = 20
 		}
 		images, err := listingImages(folderPath, imageLimit)
 		if err != nil {
@@ -150,6 +183,35 @@ func GetListings(path string) ([]Listing, error) {
 				Folder: entry.Name(),
 				Rental: rental,
 			})
+		case ListingVehicles:
+			cleanTitle, err := strconv.ParseBool(strings.TrimSpace(fields["clean_title"]))
+			if err != nil {
+				return nil, fmt.Errorf("listing folder %q: clean_title must be true or false", entry.Name())
+			}
+			vehicle := VehicleListing{
+				Images:       images,
+				VehicleType:  strings.TrimSpace(fields["vehicle_type"]),
+				Location:     strings.TrimSpace(fields["location"]),
+				Year:         strings.TrimSpace(fields["year"]),
+				Make:         strings.TrimSpace(fields["make"]),
+				Model:        strings.TrimSpace(fields["model"]),
+				Mileage:      strings.TrimSpace(fields["mileage"]),
+				Price:        strings.TrimSpace(fields["price"]),
+				BodyStyle:    strings.TrimSpace(fields["body_style"]),
+				CleanTitle:   cleanTitle,
+				Condition:    strings.TrimSpace(fields["vehicle_condition"]),
+				FuelType:     strings.TrimSpace(fields["fuel_type"]),
+				Transmission: strings.TrimSpace(fields["transmission"]),
+				Description:  fields["description"],
+			}
+			if err := validateVehicleListing(vehicle); err != nil {
+				return nil, fmt.Errorf("listing folder %q: %w", entry.Name(), err)
+			}
+			listings = append(listings, Listing{
+				Type:    ListingVehicles,
+				Folder:  entry.Name(),
+				Vehicle: vehicle,
+			})
 		}
 	}
 
@@ -165,6 +227,8 @@ func normalizeListingType(value string) (ListingType, error) {
 		return ListingItems, nil
 	case "houses", "house", "rental":
 		return ListingHouses, nil
+	case "vehicle", "vehicles":
+		return ListingVehicles, nil
 	default:
 		if strings.TrimSpace(value) == "" {
 			return "", fmt.Errorf("info.txt is missing listing_type")
@@ -186,8 +250,62 @@ func validateHouseRental(rental HouseRental) error {
 	return nil
 }
 
+func validateVehicleListing(vehicle VehicleListing) error {
+	required := []struct {
+		name  string
+		value string
+	}{
+		{"vehicle_type", vehicle.VehicleType},
+		{"location", vehicle.Location},
+		{"year", vehicle.Year},
+		{"make", vehicle.Make},
+		{"model", vehicle.Model},
+		{"mileage", vehicle.Mileage},
+		{"price", vehicle.Price},
+		{"body_style", vehicle.BodyStyle},
+		{"vehicle_condition", vehicle.Condition},
+		{"fuel_type", vehicle.FuelType},
+		{"transmission", vehicle.Transmission},
+	}
+	for _, field := range required {
+		if strings.TrimSpace(field.value) == "" {
+			return fmt.Errorf("info.txt is missing %s", field.name)
+		}
+	}
+	if strings.TrimSpace(vehicle.Description) == "" {
+		return fmt.Errorf("info.txt is missing description")
+	}
+	if _, err := normalizeVehicleDropdownValue("vehicle type", vehicle.VehicleType); err != nil {
+		return err
+	}
+	if _, err := normalizeVehicleDropdownValue("year", vehicle.Year); err != nil {
+		return err
+	}
+	for _, field := range []struct {
+		name  string
+		value string
+	}{
+		{"body style", vehicle.BodyStyle},
+		{"vehicle condition", vehicle.Condition},
+		{"fuel type", vehicle.FuelType},
+		{"transmission", vehicle.Transmission},
+	} {
+		if _, err := normalizeVehicleDropdownValue(field.name, field.value); err != nil {
+			return err
+		}
+	}
+	mileage := strings.ReplaceAll(strings.TrimSpace(vehicle.Mileage), ",", "")
+	if _, err := strconv.ParseUint(mileage, 10, 64); err != nil {
+		return fmt.Errorf("vehicle mileage %q must be a non-negative whole number", vehicle.Mileage)
+	}
+	return nil
+}
+
 func readListingInfo(path string) (map[string]string, error) {
 	file, err := os.Open(path)
+	if os.IsNotExist(err) {
+		file, err = os.Open(path + ".txt")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -233,17 +351,59 @@ func listingImages(folderPath string, limit int) ([]string, error) {
 	}
 
 	images := make([]string, 0, len(entries))
+	numberedImages := make([]numberedImage, 0, len(entries))
+	allImagesNumbered := true
 	for _, entry := range entries {
 		if entry.IsDir() || strings.EqualFold(filepath.Ext(entry.Name()), ".txt") {
 			continue
 		}
-		images = append(images, filepath.Join(folderPath, entry.Name()))
+		path := filepath.Join(folderPath, entry.Name())
+		images = append(images, path)
+
+		number, ok := numberedImageNumber(entry.Name())
+		if !ok {
+			allImagesNumbered = false
+			continue
+		}
+		numberedImages = append(numberedImages, numberedImage{path: path, number: number, name: entry.Name()})
 	}
-	rand.Shuffle(len(images), func(i, j int) {
-		images[i], images[j] = images[j], images[i]
-	})
+	if allImagesNumbered && len(numberedImages) > 0 {
+		sort.SliceStable(numberedImages, func(i, j int) bool {
+			if numberedImages[i].number == numberedImages[j].number {
+				return numberedImages[i].name < numberedImages[j].name
+			}
+			return numberedImages[i].number < numberedImages[j].number
+		})
+		for i := range numberedImages {
+			images[i] = numberedImages[i].path
+		}
+	} else {
+		rand.Shuffle(len(images), func(i, j int) {
+			images[i], images[j] = images[j], images[i]
+		})
+	}
 	if len(images) > limit {
 		images = images[:limit]
 	}
 	return images, nil
+}
+
+type numberedImage struct {
+	path   string
+	number uint64
+	name   string
+}
+
+func numberedImageNumber(name string) (uint64, bool) {
+	stem := strings.TrimSuffix(name, filepath.Ext(name))
+	if stem == "" {
+		return 0, false
+	}
+	for _, character := range stem {
+		if character < '0' || character > '9' {
+			return 0, false
+		}
+	}
+	number, err := strconv.ParseUint(stem, 10, 64)
+	return number, err == nil
 }

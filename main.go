@@ -4,6 +4,7 @@ import (
 	"facebook-marketplace-listing-tool/utils"
 	"fmt"
 	"math/rand/v2"
+	"os"
 	"time"
 )
 
@@ -47,7 +48,10 @@ func runCycle() (leaveBrowserOpen bool) {
 		}
 	}()
 
-	listingsPath := "/mnt/c/Users/KWANDAPCHUMBA/Documents/Mophones"
+	listingsPath := os.Getenv("MARKETPLACE_LISTINGS_PATH")
+	if listingsPath == "" {
+		listingsPath = "/mnt/c/Users/KWANDAPCHUMBA/Documents/Mophones"
+	}
 
 	utils.Logger.Info("LOOKING FOR LISTINGS", "PATH", listingsPath)
 
@@ -122,6 +126,27 @@ func runCycle() (leaveBrowserOpen bool) {
 			utils.Logger.Info("CREATING HOUSE RENTAL LISTING", "FOLDER", listing.Folder)
 			if err := utils.CreateHouseRentalListing(page, listing.Rental, i); err != nil {
 				cycleErr = fmt.Errorf("house rental folder %q: %w", listing.Folder, err)
+				leaveBrowserOpen = true
+				return
+			}
+		case utils.ListingVehicles:
+			utils.Logger.Info("VEHICLE LISTING DETAILS",
+				"VEHICLE_TYPE", listing.Vehicle.VehicleType,
+				"YEAR", listing.Vehicle.Year,
+				"MAKE", listing.Vehicle.Make,
+				"MODEL", listing.Vehicle.Model,
+				"MILEAGE", listing.Vehicle.Mileage,
+				"PRICE", listing.Vehicle.Price,
+				"BODY_STYLE", listing.Vehicle.BodyStyle,
+				"CLEAN_TITLE", listing.Vehicle.CleanTitle,
+				"CONDITION", listing.Vehicle.Condition,
+				"FUEL_TYPE", listing.Vehicle.FuelType,
+				"TRANSMISSION", listing.Vehicle.Transmission,
+				"IMAGES", len(listing.Vehicle.Images),
+			)
+			utils.Logger.Info("CREATING VEHICLE LISTING", "FOLDER", listing.Folder)
+			if err := utils.CreateVehicleListing(page, listing.Vehicle, i); err != nil {
+				cycleErr = fmt.Errorf("vehicle folder %q: %w", listing.Folder, err)
 				leaveBrowserOpen = true
 				return
 			}

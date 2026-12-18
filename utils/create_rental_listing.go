@@ -44,7 +44,7 @@ func CreateHouseRentalListing(page *rod.Page, rental HouseRental, listingIndex i
 	}
 	Logger.Info("RENTAL PHOTOS UPLOADED", "COUNT", len(rental.Images))
 
-	if err := selectRentalLocation(page, rental.Location); err != nil {
+	if err := selectMarketplaceLocation(page, rental.Location); err != nil {
 		return err
 	}
 
@@ -189,10 +189,10 @@ func waitForRentalTypeDropdown(page *rod.Page) (*rod.Element, error) {
 func clickNextMarketplaceStep(page *rod.Page) error {
 	buttons, err := page.Elements(`[role="main"] [role="button"]`)
 	if err != nil {
-		return fmt.Errorf("find the rental next-step button: %w", err)
+		return fmt.Errorf("find the listing next-step button: %w", err)
 	}
 	if len(buttons) == 0 {
-		return fmt.Errorf("rental form has no next-step button")
+		return fmt.Errorf("listing form has no next-step button")
 	}
 
 	next := buttons[len(buttons)-1]

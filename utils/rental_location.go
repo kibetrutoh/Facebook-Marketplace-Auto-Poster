@@ -11,35 +11,43 @@ import (
 )
 
 const (
-	rentalLocationInputSelector   = `[role="main"] input[role="combobox"][type="text"][autocomplete="off"]`
-	rentalLocationOptionsSelector = `[role="listbox"] > [role="option"]`
+	marketplaceLocationInputSelector   = `[role="main"] input[role="combobox"][type="text"][autocomplete="off"]`
+	marketplaceLocationOptionsSelector = `[role="listbox"] > [role="option"]`
 )
 
-func selectRentalLocation(page *rod.Page, query string) error {
+func selectMarketplaceLocation(page *rod.Page, query string) error {
 	query = strings.TrimSpace(query)
 	if len(rentalLocationTokens(query)) == 0 {
-		return fmt.Errorf("rental location is empty or invalid")
+		return fmt.Errorf("Marketplace location is empty or invalid")
 	}
 
-	fields, err := page.Elements(rentalLocationInputSelector)
+	fields, err := page.Elements(marketplaceLocationInputSelector)
 	if err != nil {
-		return fmt.Errorf("find rental location input: %w", err)
+		return fmt.Errorf("find Marketplace location input: %w", err)
 	}
 	if len(fields) != 1 {
-		return fmt.Errorf("unsupported rental form: found %d location inputs, want 1", len(fields))
+		return fmt.Errorf("unsupported Marketplace form: found %d location inputs, want 1", len(fields))
+	}
+	currentValue, err := fields[0].Property("value")
+	if err != nil {
+		return fmt.Errorf("read current Marketplace location: %w", err)
+	}
+	if !currentValue.Nil() && strings.Join(rentalLocationTokens(currentValue.Str()), " ") == strings.Join(rentalLocationTokens(query), " ") {
+		Logger.Info("MARKETPLACE LOCATION ALREADY MATCHES", "LOCATION", currentValue.Str())
+		return nil
 	}
 	if err := fields[0].Input(query); err != nil {
-		return fmt.Errorf("search rental location %q: %w", query, err)
+		return fmt.Errorf("search Marketplace location %q: %w", query, err)
 	}
 
 	options, labels, err := waitForRentalLocationOptions(page)
 	if err != nil {
-		return fmt.Errorf("load Facebook rental locations for %q: %w", query, err)
+		return fmt.Errorf("load Facebook location suggestions for %q: %w", query, err)
 	}
 	selectedIndex, selectedScore, err := bestRentalLocationOption(query, labels)
 	for index, label := range labels {
 		Logger.Info(
-			"RENTAL LOCATION OPTION",
+			"MARKETPLACE LOCATION OPTION",
 			"QUERY", query,
 			"INDEX", index+1,
 			"OPTION", label,
@@ -50,7 +58,7 @@ func selectRentalLocation(page *rod.Page, query string) error {
 		return err
 	}
 	Logger.Info(
-		"SELECTING BEST RENTAL LOCATION",
+		"SELECTING BEST MARKETPLACE LOCATION",
 		"QUERY", query,
 		"OPTION", rentalLocationPrimaryText(labels[selectedIndex]),
 		"INDEX", selectedIndex+1,
@@ -58,24 +66,24 @@ func selectRentalLocation(page *rod.Page, query string) error {
 		"OPTIONS", len(options),
 	)
 	if err := options[selectedIndex].Click(proto.InputMouseButtonLeft, 1); err != nil {
-		return fmt.Errorf("select Facebook rental location %q: %w", labels[selectedIndex], err)
+		return fmt.Errorf("select Facebook location %q: %w", labels[selectedIndex], err)
 	}
 
 	expected := rentalLocationTokens(rentalLocationPrimaryText(labels[selectedIndex]))
 	for range 50 {
-		fields, err = page.Elements(rentalLocationInputSelector)
+		fields, err = page.Elements(marketplaceLocationInputSelector)
 		if err == nil && len(fields) == 1 {
 			value, valueErr := fields[0].Property("value")
-			remaining, optionsErr := page.Elements(rentalLocationOptionsSelector)
+			remaining, optionsErr := page.Elements(marketplaceLocationOptionsSelector)
 			if valueErr == nil && optionsErr == nil && len(remaining) == 0 && !value.Nil() &&
 				strings.Join(rentalLocationTokens(value.Str()), " ") == strings.Join(expected, " ") {
-				Logger.Info("RENTAL LOCATION SELECTION CONFIRMED", "LOCATION", value.Str())
+				Logger.Info("MARKETPLACE LOCATION SELECTION CONFIRMED", "LOCATION", value.Str())
 				return nil
 			}
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	return fmt.Errorf("Facebook did not confirm the selected rental location %q", rentalLocationPrimaryText(labels[selectedIndex]))
+	return fmt.Errorf("Facebook did not confirm the selected Marketplace location %q", rentalLocationPrimaryText(labels[selectedIndex]))
 }
 
 func waitForRentalLocationOptions(page *rod.Page) ([]*rod.Element, []string, error) {
@@ -84,7 +92,7 @@ func waitForRentalLocationOptions(page *rod.Page) ([]*rod.Element, []string, err
 	stableSince := time.Time{}
 
 	for time.Now().Before(deadline) {
-		options, err := page.Elements(rentalLocationOptionsSelector)
+		options, err := page.Elements(marketplaceLocationOptionsSelector)
 		if err != nil {
 			return nil, nil, err
 		}

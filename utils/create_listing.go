@@ -164,9 +164,9 @@ func finishMarketplaceListing(page *rod.Page, listingIndex int, title, listingTy
 	}
 	Logger.Info("SELECTED AUDIENCE GROUPS", "COUNT", tickedGroups)
 
-	if listingType == "house_rental" {
+	if listingType != "item" {
 		if !waitForStructuralPostButton(page) {
-			panic("timed out waiting for the rental publish button")
+			panic("timed out waiting for the listing publish button")
 		}
 	} else if !waitForPostButton(page) {
 		panic("timed out waiting for the item publish button")
@@ -176,11 +176,16 @@ func finishMarketplaceListing(page *rod.Page, listingIndex int, title, listingTy
 		panic("timed out waiting for listing publication confirmation")
 	}
 
-	if listingType == "item" {
+	switch listingType {
+	case "item":
 		Logger.Info("PUBLISHED ITEM", "TITLE", title)
-		return
+	case "house_rental":
+		Logger.Info("PUBLISHED HOUSE RENTAL", "TITLE", title)
+	case "vehicle":
+		Logger.Info("PUBLISHED VEHICLE", "TITLE", title)
+	default:
+		Logger.Info("PUBLISHED LISTING", "TITLE", title, "LISTING_TYPE", listingType)
 	}
-	Logger.Info("PUBLISHED HOUSE RENTAL", "TITLE", title)
 }
 
 func prioritizeAudienceGroupOrder(groupKeys, uniqueGroupKeys []string) []string {

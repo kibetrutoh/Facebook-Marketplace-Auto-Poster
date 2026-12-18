@@ -6,7 +6,7 @@ Whether you sell phones, electronics, furniture, or rent out houses, Facebook Ma
 
 ## ✅ Features
 
-- Post multiple item and house-rental listings automatically.
+- Post multiple item, house-rental, and vehicle listings automatically.
 - Works with product categories such as phones, electronics, and furniture.
 - Runs locally—no unofficial Facebook API required.
 - Saves your Facebook session in a dedicated local Chrome profile.
@@ -20,7 +20,9 @@ Whether you sell phones, electronics, furniture, or rent out houses, Facebook Ma
 
 Facebook Marketplace Auto Poster runs locally on your computer. Add each listing's photos and details to its own folder, including an `info.txt` file with a `listing_type` field. Set `listing_type` to `items` for a product or `Houses` for a rental; the value is case-insensitive.
 
-For item listings, it enters the title, price, category, condition, description, and product tags, and uploads up to six images. For house rentals, it enters the rental details, searches Facebook's location suggestions and selects the closest match, and uploads up to 50 images. Both flows select audience groups before publishing.
+For item listings, it enters the title, price, category, condition, description, and product tags, and uploads up to six images. For house rentals, it enters the rental details, searches Facebook's location suggestions and selects the closest match, and uploads up to 50 images. For vehicles, it validates vehicle fields against Facebook's available options and uploads up to 20 images. All flows select audience groups before publishing. Numbered image filenames such as `0.jpg`, `1.png`, and `2.webp` upload in numeric order.
+
+Set `MARKETPLACE_LISTINGS_PATH` to use a different listings folder, such as a vehicle folder.
 
 You remain in control of your Facebook account and posting activity.
 

@@ -3,6 +3,7 @@ package utils
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -105,17 +106,121 @@ func TestNormalizeListingType(t *testing.T) {
 		{"Houses", ListingHouses},
 		{"hOuSeS", ListingHouses},
 		{"Rental", ListingHouses},
+		{"vehicle", ListingVehicles},
+		{"VEHICLES", ListingVehicles},
 	} {
 		got, err := normalizeListingType(test.input)
 		if err != nil || got != test.want {
 			t.Errorf("normalizeListingType(%q) = %q, %v; want %q", test.input, got, err, test.want)
 		}
 	}
-
-	for _, input := range []string{"", "vehicles"} {
+	for _, input := range []string{"", "boats"} {
 		if _, err := normalizeListingType(input); err == nil {
 			t.Errorf("normalizeListingType(%q) unexpectedly succeeded", input)
 		}
+	}
+}
+
+func TestGetListingsParsesVehicleFixture(t *testing.T) {
+	root := t.TempDir()
+	folder := filepath.Join(root, "car")
+	if err := os.Mkdir(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	info := `listing_type: Vehicle
+vehicle_type: car/truck
+location: Nairobi
+year: 2019
+make: Mazda
+model: CX-8
+mileage: 127421
+price: 3750000
+body_style: suv
+clean_title: true
+vehicle_condition: excellent
+fuel_type: diesel
+transmission: automatic transmission
+description: Mazda vehicle
+`
+	if err := os.WriteFile(filepath.Join(folder, "info.txt"), []byte(info), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "photo.jpg"), []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	listings, err := GetListings(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listings) != 1 || listings[0].Type != ListingVehicles {
+		t.Fatalf("GetListings returned unexpected listings: %+v", listings)
+	}
+	vehicle := listings[0].Vehicle
+	if vehicle.VehicleType != "car/truck" || vehicle.Year != "2019" || vehicle.Make != "Mazda" ||
+		vehicle.Model != "CX-8" || vehicle.BodyStyle != "suv" || vehicle.Condition != "excellent" ||
+		vehicle.FuelType != "diesel" || vehicle.Transmission != "automatic transmission" || !vehicle.CleanTitle {
+		t.Fatalf("vehicle data was not parsed: %+v", vehicle)
+	}
+	if len(vehicle.Images) != 1 {
+		t.Fatalf("got %d vehicle photos, want 1", len(vehicle.Images))
+	}
+}
+
+func TestConfiguredVehicleSamples(t *testing.T) {
+	root := os.Getenv("VEHICLE_SAMPLE_ROOT")
+	if root == "" {
+		t.Skip("set VEHICLE_SAMPLE_ROOT to run against the vehicle sample folders")
+	}
+	listings, err := GetListings(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listings) != 2 {
+		t.Fatalf("loaded %d vehicle sample listings, want 2", len(listings))
+	}
+	for _, listing := range listings {
+		if listing.Type != ListingVehicles {
+			t.Errorf("folder %q routed to %q, want vehicles", listing.Folder, listing.Type)
+		}
+		lastNumber := -1
+		for i, path := range listing.Vehicle.Images {
+			name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+			number, err := strconv.Atoi(name)
+			if err != nil {
+				t.Errorf("folder %q photo %d has non-numeric name %q", listing.Folder, i, name)
+				continue
+			}
+			if number <= lastNumber {
+				t.Errorf("folder %q photo numbers are not ascending: %d follows %d", listing.Folder, number, lastNumber)
+			}
+			lastNumber = number
+		}
+	}
+}
+
+func TestVehicleDropdownValuesMustMatchFacebookOptions(t *testing.T) {
+	for _, test := range []struct {
+		field string
+		input string
+		want  string
+	}{
+		{"vehicle type", "car/truck", "Car/Truck"},
+		{"body style", "suv", "SUV"},
+		{"vehicle condition", "excellent", "Excellent"},
+		{"fuel type", "hybrid", "Hybrid"},
+		{"transmission", "automatic transmission", "Automatic transmission"},
+		{"year", "2019", "2019"},
+	} {
+		t.Run(test.field, func(t *testing.T) {
+			got, err := normalizeVehicleDropdownValue(test.field, test.input)
+			if err != nil || got != test.want {
+				t.Fatalf("normalizeVehicleDropdownValue(%q, %q) = %q, %v; want %q", test.field, test.input, got, err, test.want)
+			}
+		})
+	}
+	if _, err := normalizeVehicleDropdownValue("body style", "Crossover"); err == nil {
+		t.Fatal("unsupported Facebook body style was accepted")
 	}
 }
 
@@ -175,6 +280,29 @@ description: Rental
 		}
 		if got != want {
 			t.Errorf("%s listing has %d images, want %d", listing.Type, got, want)
+		}
+	}
+}
+
+func TestListingImagesSortsNumberedPhotosBeforeApplyingLimit(t *testing.T) {
+	folder := t.TempDir()
+	for _, name := range []string{"10.jpg", "2.jpg", "0.jpg", "1.jpg"} {
+		if err := os.WriteFile(filepath.Join(folder, name), []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	images, err := listingImages(folder, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"0.jpg", "1.jpg", "2.jpg"}
+	if len(images) != len(want) {
+		t.Fatalf("got %d images, want %d", len(images), len(want))
+	}
+	for i, path := range images {
+		if got := filepath.Base(path); got != want[i] {
+			t.Errorf("image %d is %q, want %q", i, got, want[i])
 		}
 	}
 }
