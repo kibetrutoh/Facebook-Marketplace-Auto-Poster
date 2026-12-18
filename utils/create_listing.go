@@ -2,6 +2,7 @@ package utils
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -80,8 +81,14 @@ func CreateListing(page *rod.Page, i Item, listingIndex int) {
 	// go to next page
 	page.MustElement(`div[aria-label="Next"]`).MustClick()
 	Logger.Info("CLICKED NEXT BUTTON. WAITING FOR AUDIENCE STEP...")
-	waitForNextPage(page, 120)
+	if !waitForNextPage(page, "item", 120) {
+		panic("timed out waiting for the item audience step")
+	}
 
+	finishMarketplaceListing(page, listingIndex, i.Title, "item")
+}
+
+func finishMarketplaceListing(page *rod.Page, listingIndex int, title, listingType string) {
 	// select suggested groups
 	groups := page.MustElements(`div[role="checkbox"]`)
 	Logger.Info("FOUND AUDIENCE GROUPS", "COUNT", len(groups))
@@ -140,11 +147,23 @@ func CreateListing(page *rod.Page, i Item, listingIndex int) {
 	}
 	Logger.Info("SELECTED AUDIENCE GROUPS", "COUNT", tickedGroups)
 
-	waitForPostButton(page)
+	if listingType == "house_rental" {
+		if !waitForStructuralPostButton(page) {
+			panic("timed out waiting for the rental publish button")
+		}
+	} else if !waitForPostButton(page) {
+		panic("timed out waiting for the item publish button")
+	}
 
-	waitForPublishing(page, i.Title)
+	if !waitForPublishing(page, title) {
+		panic("timed out waiting for listing publication confirmation")
+	}
 
-	Logger.Info("PUBLISHED ITEM", "TITLE", i.Title)
+	if listingType == "item" {
+		Logger.Info("PUBLISHED ITEM", "TITLE", title)
+		return
+	}
+	Logger.Info("PUBLISHED HOUSE RENTAL", "TITLE", title)
 }
 
 func prioritizeAudienceGroupOrder(groupKeys, uniqueGroupKeys []string) []string {
@@ -224,16 +243,17 @@ func checkboxAttribute(group *rod.Element, name string) *string {
 	return value
 }
 
-func waitForNextPage(page *rod.Page, timeoutSeconds int) {
+func waitForNextPage(page *rod.Page, listingType string, timeoutSeconds int) bool {
 	maxRetries := timeoutSeconds / 3 // Convert timeout to retry count
 
 	for i := range maxRetries {
 		currentURL := page.MustInfo().URL
 
-		if strings.Contains(currentURL, "/marketplace/create/item?step=audience") {
+		current, err := url.Parse(currentURL)
+		if err == nil && current.Path == "/marketplace/create/"+listingType && current.Query().Get("step") == "audience" {
 			Logger.Info("SUCCESSFULLY REACHED AUDIENCE STEP")
 			time.Sleep(3 * time.Second)
-			return // Exit function immediately
+			return true
 		}
 
 		Logger.Info("WAITING FOR NEXT PAGE", "RETRY", i+1)
@@ -241,14 +261,14 @@ func waitForNextPage(page *rod.Page, timeoutSeconds int) {
 	}
 
 	Logger.Warn("TIMEOUT REACHED WHILE WAITING FOR THE AUDIENCE STEP")
+	return false
 }
 
-func waitForPostButton(page *rod.Page) {
+func waitForPostButton(page *rod.Page) bool {
 	maxRetries := 60 // Max retries (2 seconds per retry → 120 seconds)
 	var postButton *rod.Element
 
 	for range maxRetries {
-		// Re-fetch the button in each iteration
 		postButton = page.MustElement(`div[aria-label="Publish"]`)
 		if postButton == nil {
 			Logger.Info("POST BUTTON NOT FOUND, RETRYING")
@@ -256,12 +276,11 @@ func waitForPostButton(page *rod.Page) {
 			continue
 		}
 
-		// Check if the button is enabled
-		disabled, err := postButton.Attribute("aria-disabled")
-		if err == nil && disabled == nil {
+		ariaDisabled, err := postButton.Attribute("aria-disabled")
+		if err == nil && ariaDisabled == nil {
 			Logger.Info("POST BUTTON IS READY, CLICKING")
 			postButton.MustClick()
-			return
+			return true
 		}
 
 		Logger.Info("POST BUTTON IS NOT READY YET, RETRYING")
@@ -269,9 +288,39 @@ func waitForPostButton(page *rod.Page) {
 	}
 
 	Logger.Warn("TIMEOUT REACHED WHILE WAITING FOR THE POST BUTTON")
+	return false
 }
 
-func waitForPublishing(page *rod.Page, title string) {
+func waitForStructuralPostButton(page *rod.Page) bool {
+	maxRetries := 60
+
+	for range maxRetries {
+		buttons := page.MustElements(`[role="main"] [role="button"]`)
+		if len(buttons) == 0 {
+			Logger.Info("POST BUTTON NOT FOUND, RETRYING")
+			time.Sleep(2 * time.Second)
+			continue
+		}
+
+		postButton := buttons[len(buttons)-1]
+		ariaDisabled, ariaErr := postButton.Attribute("aria-disabled")
+		disabled, disabledErr := postButton.Attribute("disabled")
+		isDisabled := disabled != nil || ariaErr == nil && ariaDisabled != nil && strings.EqualFold(strings.TrimSpace(*ariaDisabled), "true")
+		if ariaErr == nil && disabledErr == nil && !isDisabled {
+			Logger.Info("POST BUTTON IS READY, CLICKING")
+			postButton.MustClick()
+			return true
+		}
+
+		Logger.Info("POST BUTTON IS NOT READY YET, RETRYING")
+		time.Sleep(2 * time.Second)
+	}
+
+	Logger.Warn("TIMEOUT REACHED WHILE WAITING FOR THE POST BUTTON")
+	return false
+}
+
+func waitForPublishing(page *rod.Page, title string) bool {
 	maxRetries := 60 // (2 seconds per retry → 120 seconds total)
 
 	for i := range maxRetries {
@@ -280,7 +329,7 @@ func waitForPublishing(page *rod.Page, title string) {
 		// First, check if the item was published
 		if strings.Contains(currentURL, "marketplace/you/selling") {
 			Logger.Info("ITEM PUBLISHED SUCCESSFULLY", "TITLE", title)
-			return
+			return true
 		}
 
 		// Check for the "Something isn't working" error
@@ -295,6 +344,7 @@ func waitForPublishing(page *rod.Page, title string) {
 	}
 
 	Logger.Warn("TIMEOUT REACHED WHILE PUBLISHING ITEM")
+	return false
 }
 
 func selectDrawerOption(page *rod.Page, trigger *rod.Element, value string, fieldName string, selectors []string) {

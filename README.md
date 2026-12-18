@@ -2,11 +2,11 @@
 
 Automate your Facebook Marketplace listings and save hours of repetitive work.
 
-Whether you sell phones, electronics, furniture, or other products, Facebook Marketplace Auto Poster helps you create listings faster, reach more buyers, and spend more time closing sales instead of copying and pasting.
+Whether you sell phones, electronics, furniture, or rent out houses, Facebook Marketplace Auto Poster helps you create listings faster, reach more buyers, and spend more time closing sales instead of copying and pasting.
 
 ## ✅ Features
 
-- Post multiple items automatically.
+- Post multiple item and house-rental listings automatically.
 - Works with product categories such as phones, electronics, and furniture.
 - Runs locally—no unofficial Facebook API required.
 - Saves your Facebook session in a dedicated local Chrome profile.
@@ -18,9 +18,9 @@ Whether you sell phones, electronics, furniture, or other products, Facebook Mar
 
 ## ✅ How It Works
 
-Facebook Marketplace Auto Poster runs locally on your computer. Add each product's photos and listing details to its own folder, then run the tool.
+Facebook Marketplace Auto Poster runs locally on your computer. Add each listing's photos and details to its own folder, including an `info.txt` file with a `listing_type` field. Set `listing_type` to `items` for a product or `Houses` for a rental; the value is case-insensitive.
 
-It opens Chrome, enters the title, price, category, condition, description, and product tags, uploads up to six images, and publishes each listing—just as you would manually, only faster.
+For item listings, it enters the title, price, category, condition, description, and product tags, and uploads up to six images. For house rentals, it enters the rental details, searches Facebook's location suggestions and selects the closest match, and uploads up to 50 images. Both flows select audience groups before publishing.
 
 You remain in control of your Facebook account and posting activity.
 

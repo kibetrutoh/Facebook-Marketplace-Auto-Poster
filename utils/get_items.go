@@ -20,122 +20,230 @@ type Item struct {
 	Tags        []string
 }
 
-func GetItems(path string) ([]Item, error) {
-	var items []Item
+type HouseRental struct {
+	Images      []string
+	RentalType  string
+	Bedrooms    string
+	Bathrooms   string
+	Price       string
+	Location    string
+	Description string
+}
 
+type ListingType string
+
+const (
+	ListingItems  ListingType = "items"
+	ListingHouses ListingType = "houses"
+)
+
+type Listing struct {
+	Type   ListingType
+	Folder string
+	Item   Item
+	Rental HouseRental
+}
+
+var listingInfoKeys = map[string]struct{}{
+	"listing_type":        {},
+	"rental_type":         {},
+	"number_of_bedrooms":  {},
+	"number_of_bathrooms": {},
+	"price_per_month":     {},
+	"location":            {},
+	"title":               {},
+	"price":               {},
+	"category":            {},
+	"condition":           {},
+	"description":         {},
+	"tags":                {},
+}
+
+func GetItems(path string) ([]Item, error) {
+	listings, err := GetListings(path)
+	if err != nil {
+		return nil, err
+	}
+
+	items := make([]Item, 0, len(listings))
+	for _, listing := range listings {
+		if listing.Type == ListingItems {
+			items = append(items, listing.Item)
+		}
+	}
+	return items, nil
+}
+
+func GetListings(path string) ([]Listing, error) {
 	entries, err := os.ReadDir(path)
 	if err != nil {
 		return nil, fmt.Errorf("error reading root directory: %w", err)
 	}
 
+	listings := make([]Listing, 0, len(entries))
 	for _, entry := range entries {
-		subDir := filepath.Join(path, entry.Name())
-		detailsFile := filepath.Join(subDir, "info.txt")
+		if !entry.IsDir() {
+			continue
+		}
 
-		// Read images from the subdirectory
-		subEntries, err := os.ReadDir(subDir)
+		folderPath := filepath.Join(path, entry.Name())
+		infoPath := filepath.Join(folderPath, "info.txt")
+		fields, err := readListingInfo(infoPath)
 		if err != nil {
-			continue // Handle error as needed
+			return nil, fmt.Errorf("read listing info %q: %w", infoPath, err)
 		}
 
-		var imageFiles []string
-		for _, subEntry := range subEntries {
-			if !subEntry.IsDir() && filepath.Ext(subEntry.Name()) != ".txt" {
-				filePath := filepath.Join(subDir, subEntry.Name())
-				imageFiles = append(imageFiles, filePath)
-			}
-		}
-
-		rand.Shuffle(len(imageFiles), func(i, j int) {
-			imageFiles[i], imageFiles[j] = imageFiles[j], imageFiles[i]
-		})
-		if len(imageFiles) > 6 {
-			imageFiles = imageFiles[:6]
-		}
-
-		// Read description.txt for title, price, description
-		file, err := os.Open(detailsFile)
+		rawType := strings.TrimSpace(fields["listing_type"])
+		Logger.Info("LISTING TYPE DETECTED", "FOLDER", entry.Name(), "LISTING_TYPE", rawType)
+		listingType, err := normalizeListingType(rawType)
 		if err != nil {
-			continue // Handle error as needed
+			return nil, fmt.Errorf("listing folder %q: %w", entry.Name(), err)
 		}
-		defer file.Close()
 
-		// Initialize variables to hold the extracted fields
-		var title, price, category, condition, description, tagsString string
-		var descriptionLines []string
-		inDescription := false
+		imageLimit := 6
+		if listingType == ListingHouses {
+			imageLimit = 50
+		}
+		images, err := listingImages(folderPath, imageLimit)
+		if err != nil {
+			return nil, fmt.Errorf("read listing files %q: %w", folderPath, err)
+		}
 
-		// Create a new scanner to read the file line by line
-		scanner := bufio.NewScanner(file)
-		for scanner.Scan() {
-			line := scanner.Text()
-
-			if inDescription {
-				switch {
-				case strings.HasPrefix(line, "tags:"):
-					tagsString = strings.TrimSpace(line[len("tags:"):])
-					inDescription = false
-					continue
-				case strings.HasPrefix(line, "title:"),
-					strings.HasPrefix(line, "price:"),
-					strings.HasPrefix(line, "category:"),
-					strings.HasPrefix(line, "condition:"):
-					inDescription = false
-				default:
-					descriptionLines = append(descriptionLines, line)
-					continue
+		switch listingType {
+		case ListingItems:
+			tags := strings.Split(fields["tags"], ",")
+			for i, tag := range slices.Backward(tags) {
+				if strings.TrimSpace(tag) == "" {
+					tags = tags[:i]
+				} else {
+					break
 				}
 			}
-
-			switch {
-			case strings.HasPrefix(line, "title:"):
-				title = strings.ToUpper(strings.TrimSpace(line[len("title:"):]))
-			case strings.HasPrefix(line, "price:"):
-				price = strings.TrimSpace(line[len("price:"):])
-			case strings.HasPrefix(line, "category:"):
-				category = strings.ToLower(strings.TrimSpace(line[len("category:"):]))
-			case strings.HasPrefix(line, "condition:"):
-				condition = strings.ToLower(strings.TrimSpace(line[len("condition:"):]))
-			case strings.HasPrefix(line, "description:"):
-				descriptionLines = []string{strings.TrimSpace(line[len("description:"):])}
-				inDescription = true
-			case strings.HasPrefix(line, "tags:"):
-				tagsString = strings.TrimSpace(line[len("tags:"):])
+			listings = append(listings, Listing{
+				Type:   ListingItems,
+				Folder: entry.Name(),
+				Item: Item{
+					Images:      images,
+					Title:       strings.ToUpper(strings.TrimSpace(fields["title"])),
+					Price:       strings.TrimSpace(fields["price"]),
+					Category:    strings.ToLower(strings.TrimSpace(fields["category"])),
+					Condition:   strings.ToLower(strings.TrimSpace(fields["condition"])),
+					Description: fields["description"],
+					Tags:        tags,
+				},
+			})
+		case ListingHouses:
+			rental := HouseRental{
+				Images:      images,
+				RentalType:  strings.TrimSpace(fields["rental_type"]),
+				Bedrooms:    strings.TrimSpace(fields["number_of_bedrooms"]),
+				Bathrooms:   strings.TrimSpace(fields["number_of_bathrooms"]),
+				Price:       strings.TrimSpace(fields["price_per_month"]),
+				Location:    strings.TrimSpace(fields["location"]),
+				Description: fields["description"],
 			}
-		}
-
-		// Check for errors during scanning
-		if err := scanner.Err(); err != nil {
-			return nil, fmt.Errorf("error reading file: %v", err)
-		}
-
-		description = strings.Join(descriptionLines, "\n")
-
-		tags := strings.Split(tagsString, ",")
-
-		for i, tag := range slices.Backward(tags) {
-			if tag == "" {
-				tags = tags[:i]
-			} else {
-				break
+			if err := validateHouseRental(rental); err != nil {
+				return nil, fmt.Errorf("listing folder %q: %w", entry.Name(), err)
 			}
+			listings = append(listings, Listing{
+				Type:   ListingHouses,
+				Folder: entry.Name(),
+				Rental: rental,
+			})
 		}
-
-		// Create a PostContent instance and append to slice
-		items = append(items, Item{
-			Images:      imageFiles,
-			Title:       title,
-			Price:       price,
-			Category:    category,
-			Condition:   condition,
-			Description: description,
-			Tags:        tags,
-		})
 	}
 
-	rand.Shuffle(len(items), func(i, j int) {
-		items[i], items[j] = items[j], items[i]
+	rand.Shuffle(len(listings), func(i, j int) {
+		listings[i], listings[j] = listings[j], listings[i]
 	})
+	return listings, nil
+}
 
-	return items, nil
+func normalizeListingType(value string) (ListingType, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "items":
+		return ListingItems, nil
+	case "houses", "house", "rental":
+		return ListingHouses, nil
+	default:
+		if strings.TrimSpace(value) == "" {
+			return "", fmt.Errorf("info.txt is missing listing_type")
+		}
+		return "", fmt.Errorf("unsupported listing_type %q", value)
+	}
+}
+
+func validateHouseRental(rental HouseRental) error {
+	if rental.RentalType == "" {
+		return fmt.Errorf("info.txt is missing rental_type")
+	}
+	if rental.Location == "" {
+		return fmt.Errorf("info.txt is missing location")
+	}
+	if rental.Bedrooms == "" || rental.Bathrooms == "" || rental.Price == "" || strings.TrimSpace(rental.Description) == "" {
+		return fmt.Errorf("rental listing requires number_of_bedrooms, number_of_bathrooms, price_per_month, and description")
+	}
+	return nil
+}
+
+func readListingInfo(path string) (map[string]string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+
+	fields := make(map[string]string)
+	var descriptionLines []string
+	currentField := ""
+
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		line := scanner.Text()
+		key, value, hasSeparator := strings.Cut(line, ":")
+		normalizedKey := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(key), " ", "_"))
+		_, knownField := listingInfoKeys[normalizedKey]
+		if hasSeparator && knownField {
+			currentField = normalizedKey
+			if currentField == "description" {
+				descriptionLines = []string{strings.TrimSpace(value)}
+			} else {
+				fields[currentField] = strings.TrimSpace(value)
+			}
+			continue
+		}
+		if currentField == "description" {
+			descriptionLines = append(descriptionLines, line)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("scan info.txt: %w", err)
+	}
+	if descriptionLines != nil {
+		fields["description"] = strings.Join(descriptionLines, "\n")
+	}
+	return fields, nil
+}
+
+func listingImages(folderPath string, limit int) ([]string, error) {
+	entries, err := os.ReadDir(folderPath)
+	if err != nil {
+		return nil, err
+	}
+
+	images := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || strings.EqualFold(filepath.Ext(entry.Name()), ".txt") {
+			continue
+		}
+		images = append(images, filepath.Join(folderPath, entry.Name()))
+	}
+	rand.Shuffle(len(images), func(i, j int) {
+		images[i], images[j] = images[j], images[i]
+	})
+	if len(images) > limit {
+		images = images[:limit]
+	}
+	return images, nil
 }
