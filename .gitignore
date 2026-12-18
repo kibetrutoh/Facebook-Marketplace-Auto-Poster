@@ -1,0 +1,4 @@
+.env*
+browser_profile/
+chrome-error.log
+docs/images/postika-desktop-app.png
