@@ -30,10 +30,27 @@ func CreateListing(page *rod.Page, i Item, listingIndex int) {
 	Logger.Info("IMAGES UPLOADED", "COUNT", len(i.Images))
 	page.MustElement(`div.x1n2onr6.x1ja2u2z.x9f619.x78zum5.xdt5ytf.x193iq5w.x1l7klhg.x1iyjqo2.xs83m0k.x2lwn1j.xyamay9`).MustClick()
 
-	labels := page.MustElements(`label.x78zum5.xh8yej3`)
+	labels := page.MustElements(`[role="main"] label`)
+	fieldNames := make([]string, 0, len(labels))
+	seenFields := make(map[string]struct{}, len(labels))
 	for _, label := range labels {
-		text := strings.ToLower(strings.TrimSpace(label.MustText()))
-		switch text {
+		fieldName := strings.ToLower(strings.TrimSpace(label.MustText()))
+		if fieldName == "" {
+			continue
+		}
+		if _, exists := seenFields[fieldName]; exists {
+			continue
+		}
+		seenFields[fieldName] = struct{}{}
+		fieldNames = append(fieldNames, fieldName)
+	}
+
+	for _, fieldName := range fieldNames {
+		label, err := waitForItemFormLabel(page, fieldName)
+		if err != nil {
+			panic(err)
+		}
+		switch fieldName {
 		case "title":
 			label.MustInput(i.Title)
 			Logger.Info("TITLE INSERTED", "TITLE", i.Title)
@@ -41,13 +58,13 @@ func CreateListing(page *rod.Page, i Item, listingIndex int) {
 			label.MustInput(i.Price)
 			Logger.Info("PRICE INSERTED", "PRICE", i.Price)
 		case "category":
-			selectDrawerOption(page, label, i.Category, "CATEGORY", []string{
+			selectDrawerOption(page, i.Category, "CATEGORY", []string{
 				`div[role="button"][tabindex="0"]`,
 				`div[role="button"]`,
 			})
 			Logger.Info("CATEGORY INSERTED", "CATEGORY", i.Category)
 		case "condition":
-			selectDrawerOption(page, label, i.Condition, "CONDITION", []string{
+			selectDrawerOption(page, i.Condition, "CONDITION", []string{
 				`div[role="option"]`,
 				`div[role="button"][tabindex="0"]`,
 				`div[role="button"]`,
@@ -347,23 +364,99 @@ func waitForPublishing(page *rod.Page, title string) bool {
 	return false
 }
 
-func selectDrawerOption(page *rod.Page, trigger *rod.Element, value string, fieldName string, selectors []string) {
-	normalizedValue := strings.ToLower(strings.TrimSpace(value))
-	trigger.MustClick()
-	time.Sleep(1 * time.Second)
+func waitForItemFormLabel(page *rod.Page, fieldName string) (*rod.Element, error) {
+	startedAt := time.Now()
+	lastLog := time.Time{}
 
-	for attempt := range 5 {
+	for {
+		labels, err := page.Elements(`[role="main"] label`)
+		if err != nil {
+			return nil, fmt.Errorf("find item form labels: %w", err)
+		}
+		for _, label := range labels {
+			text, err := label.Text()
+			if err != nil {
+				return nil, fmt.Errorf("read item form label %q: %w", fieldName, err)
+			}
+			if strings.ToLower(strings.TrimSpace(text)) == fieldName {
+				return label, nil
+			}
+		}
+		if lastLog.IsZero() || time.Since(lastLog) >= 15*time.Second {
+			Logger.Info(
+				"WAITING FOR ITEM FORM FIELD",
+				"FIELD", strings.ToUpper(fieldName),
+				"WAITED", time.Since(startedAt).Round(time.Second),
+			)
+			lastLog = time.Now()
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+func selectDrawerOption(page *rod.Page, value string, fieldName string, selectors []string) {
+	normalizedValue := strings.ToLower(strings.TrimSpace(value))
+	triggerSelector := ""
+	switch strings.ToUpper(fieldName) {
+	case "CATEGORY":
+		triggerSelector = `[role="main"] label[role="combobox"]:not([aria-haspopup])`
+	case "CONDITION":
+		triggerSelector = `[role="main"] label[role="combobox"][aria-haspopup="listbox"]`
+	default:
+		panic(fmt.Errorf("unsupported listing dropdown field %q", fieldName))
+	}
+
+	trigger, err := waitForItemFormDropdown(page, triggerSelector, fieldName)
+	if err != nil {
+		panic(err)
+	}
+	trigger.MustClick()
+	startedAt := time.Now()
+	lastLog := time.Time{}
+
+	for {
 		for _, selector := range selectors {
 			if clickMatchingOption(page, selector, normalizedValue, value, fieldName) {
 				return
 			}
 		}
-
-		Logger.Info("WAITING FOR DRAWER OPTIONS", "FIELD", fieldName, "TARGET", value, "ATTEMPT", attempt+1)
-		time.Sleep(500 * time.Millisecond)
+		if lastLog.IsZero() || time.Since(lastLog) >= 15*time.Second {
+			Logger.Info(
+				"WAITING FOR DRAWER OPTION",
+				"FIELD", fieldName,
+				"TARGET", value,
+				"WAITED", time.Since(startedAt).Round(time.Second),
+			)
+			lastLog = time.Now()
+		}
+		time.Sleep(time.Second)
 	}
+}
 
-	panic("failed to select " + fieldName + ": " + value)
+func waitForItemFormDropdown(page *rod.Page, selector, fieldName string) (*rod.Element, error) {
+	startedAt := time.Now()
+	lastLog := time.Time{}
+
+	for {
+		dropdowns, err := page.Elements(selector)
+		if err != nil {
+			return nil, fmt.Errorf("find item %s dropdown: %w", strings.ToLower(fieldName), err)
+		}
+		if len(dropdowns) > 0 {
+			Logger.Info("ITEM DROPDOWN READY", "FIELD", fieldName)
+			return dropdowns[0], nil
+		}
+		if lastLog.IsZero() || time.Since(lastLog) >= 15*time.Second {
+			Logger.Info(
+				"WAITING FOR ITEM DROPDOWN",
+				"FIELD", fieldName,
+				"WAITED", time.Since(startedAt).Round(time.Second),
+				"SELECTOR", selector,
+			)
+			lastLog = time.Now()
+		}
+		time.Sleep(time.Second)
+	}
 }
 
 func clickMatchingOption(page *rod.Page, selector string, normalizedValue string, rawValue string, fieldName string) bool {

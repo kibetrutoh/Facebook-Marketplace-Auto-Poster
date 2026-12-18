@@ -9,7 +9,7 @@ import (
 
 func TestGetListingsRoutesCaseInsensitiveListingTypes(t *testing.T) {
 	root := t.TempDir()
-	writeListingFixture(t, root, "phone", `LISTING_TYPE: ITEMS
+	writeListingFixture(t, root, "phone", `LISTING_TYPE: ItEm
 title: Pixel phone
 price: 25000
 category: Electronics
@@ -98,6 +98,8 @@ func TestNormalizeListingType(t *testing.T) {
 		input string
 		want  ListingType
 	}{
+		{"item", ListingItems},
+		{"ITEM", ListingItems},
 		{"items", ListingItems},
 		{" ITEMS ", ListingItems},
 		{"Houses", ListingHouses},

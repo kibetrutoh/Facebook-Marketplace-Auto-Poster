@@ -10,6 +10,7 @@ import (
 )
 
 const marketplaceRentalURL = "https://web.facebook.com/marketplace/create/rental"
+const rentalTypeDropdownSelector = `[role="main"] label[role="combobox"][aria-haspopup="listbox"]`
 
 func CreateHouseRentalListing(page *rod.Page, rental HouseRental, listingIndex int) error {
 	if err := validateHouseRental(rental); err != nil {
@@ -120,16 +121,12 @@ func chooseRentalType(page *rod.Page, value string) error {
 		return err
 	}
 
-	const selector = `[role="main"] label[role="combobox"][aria-haspopup="listbox"]`
-	dropdowns, err := page.Elements(selector)
+	dropdown, err := waitForRentalTypeDropdown(page)
 	if err != nil {
-		return fmt.Errorf("find rental dropdowns: %w", err)
-	}
-	if len(dropdowns) != 5 {
-		return fmt.Errorf("unsupported rental form: found %d dropdowns, want 5", len(dropdowns))
+		return err
 	}
 
-	if err := dropdowns[0].Click(proto.InputMouseButtonLeft, 1); err != nil {
+	if err := dropdown.Click(proto.InputMouseButtonLeft, 1); err != nil {
 		return fmt.Errorf("open rental type dropdown: %w", err)
 	}
 	var options []*rod.Element
@@ -151,8 +148,8 @@ func chooseRentalType(page *rod.Page, value string) error {
 	}
 
 	for range 30 {
-		dropdowns, err = page.Elements(selector)
-		if err == nil && len(dropdowns) == 5 {
+		dropdowns, queryErr := page.Elements(rentalTypeDropdownSelector)
+		if queryErr == nil && len(dropdowns) > 0 {
 			expanded, attrErr := dropdowns[0].Attribute("aria-expanded")
 			if attrErr == nil && (expanded == nil || !strings.EqualFold(strings.TrimSpace(*expanded), "true")) {
 				Logger.Info("RENTAL TYPE SELECTED", "RENTAL_TYPE", value, "OPTION_INDEX", index)
@@ -162,6 +159,31 @@ func chooseRentalType(page *rod.Page, value string) error {
 		time.Sleep(100 * time.Millisecond)
 	}
 	return fmt.Errorf("Facebook did not confirm the rental type selection")
+}
+
+func waitForRentalTypeDropdown(page *rod.Page) (*rod.Element, error) {
+	startedAt := time.Now()
+	lastLog := time.Time{}
+
+	for {
+		dropdowns, err := page.Elements(rentalTypeDropdownSelector)
+		if err != nil {
+			return nil, fmt.Errorf("find rental type dropdown: %w", err)
+		}
+		if len(dropdowns) > 0 {
+			Logger.Info("RENTAL TYPE DROPDOWN READY", "DROPDOWNS_FOUND", len(dropdowns))
+			return dropdowns[0], nil
+		}
+		if lastLog.IsZero() || time.Since(lastLog) >= 15*time.Second {
+			Logger.Info(
+				"WAITING FOR RENTAL FORM",
+				"WAITED", time.Since(startedAt).Round(time.Second),
+				"SELECTOR", rentalTypeDropdownSelector,
+			)
+			lastLog = time.Now()
+		}
+		time.Sleep(time.Second)
+	}
 }
 
 func clickNextMarketplaceStep(page *rod.Page) error {

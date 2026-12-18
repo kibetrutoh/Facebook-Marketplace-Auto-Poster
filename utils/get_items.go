@@ -161,7 +161,7 @@ func GetListings(path string) ([]Listing, error) {
 
 func normalizeListingType(value string) (ListingType, error) {
 	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "items":
+	case "item", "items":
 		return ListingItems, nil
 	case "houses", "house", "rental":
 		return ListingHouses, nil
