@@ -1,18 +1,27 @@
 package main
 
 import (
-	"facebook-marketplace-listing-tool/utils"
+	"flag"
 	"fmt"
 	"math/rand/v2"
-	"os"
 	"time"
+
+	"facebook-marketplace-listing-tool/utils"
 )
 
+type appConfig struct {
+	listingsPath string
+}
+
 func main() {
+	config := appConfig{}
+	flag.StringVar(&config.listingsPath, "listings-path", "/mnt/c/Users/KWANDAPCHUMBA/Documents/Mophones", "directory containing listing folders")
+	flag.Parse()
+
 	for {
 		cycleStartedAt := time.Now()
 		utils.Logger.Info("STARTING POSTING CYCLE")
-		if keepBrowserOpen := runCycle(); keepBrowserOpen {
+		if keepBrowserOpen := runCycle(config); keepBrowserOpen {
 			utils.Logger.Info("POSTING CYCLE PAUSED FOR DEBUGGING", "ACTION", "Stop the process after debugging")
 			select {}
 		}
@@ -28,7 +37,7 @@ func main() {
 	}
 }
 
-func runCycle() (leaveBrowserOpen bool) {
+func runCycle(config appConfig) (leaveBrowserOpen bool) {
 	browser, page := utils.Login()
 	defer func() {
 		if leaveBrowserOpen {
@@ -48,10 +57,7 @@ func runCycle() (leaveBrowserOpen bool) {
 		}
 	}()
 
-	listingsPath := os.Getenv("MARKETPLACE_LISTINGS_PATH")
-	if listingsPath == "" {
-		listingsPath = "/mnt/c/Users/KWANDAPCHUMBA/Documents/Mophones"
-	}
+	listingsPath := config.listingsPath
 
 	utils.Logger.Info("LOOKING FOR LISTINGS", "PATH", listingsPath)
 

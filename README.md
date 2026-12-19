@@ -1,80 +1,95 @@
-# ✅ Facebook Marketplace Auto Poster
+# Facebook Marketplace Auto Poster
 
-Automate your Facebook Marketplace listings and save hours of repetitive work.
+Locally automate filling out Facebook Marketplace listings from folders of
+listing details and photos.
 
-Whether you sell phones, electronics, furniture, or rent out houses, Facebook Marketplace Auto Poster helps you create listings faster, reach more buyers, and spend more time closing sales instead of copying and pasting.
+## Features
 
-## ✅ Features
+- Item, house-rental, and vehicle listings.
+- Fills listing details, uploads photos, and selects suggested audience groups.
+- Automatically uses the first installed browser in this order: Chrome, Brave,
+  then Microsoft Edge. If none are found, Rod manages a Chromium fallback.
+- Stores browser sessions separately in `browser_profiles/`.
 
-- Post multiple item, house-rental, and vehicle listings automatically.
-- Works with product categories such as phones, electronics, and furniture.
-- Runs locally—no unofficial Facebook API required.
-- Saves your Facebook session in a dedicated local Chrome profile.
-- Automatically fills in product details and uploads images.
-- Selects suggested audience groups before publishing.
-- Free to use—no subscriptions or hidden fees.
+## Requirements
 
----
+- Go 1.27 or newer.
+- GNU Make to use the commands below.
+- Chrome, Brave, or Edge is recommended. If none is installed, Rod can download
+  Chromium on first launch; this requires an internet connection.
 
-## ✅ How It Works
+Firefox is not supported.
 
-Facebook Marketplace Auto Poster runs locally on your computer. Add each listing's photos and details to its own folder, including an `info.txt` file with a `listing_type` field. Set `listing_type` to `items` for a product or `Houses` for a rental; the value is case-insensitive.
+## Build and run
 
-For item listings, it enters the title, price, category, condition, description, and product tags, and uploads up to six images. For house rentals, it enters the rental details, searches Facebook's location suggestions and selects the closest match, and uploads up to 50 images. For vehicles, it validates vehicle fields against Facebook's available options and uploads up to 20 images. All flows select audience groups before publishing. Numbered image filenames such as `0.jpg`, `1.png`, and `2.webp` upload in numeric order.
+```sh
+git clone https://github.com/kibetrutoh/Facebook-Marketplace-Auto-Poster.git
+cd Facebook-Marketplace-Auto-Poster
+go mod download
+make run
+```
 
-Set `MARKETPLACE_LISTINGS_PATH` to use a different listings folder, such as a vehicle folder.
+By default, listings are read from
+`/mnt/c/Users/KWANDAPCHUMBA/Documents/Mophones`. To use another folder:
 
-You remain in control of your Facebook account and posting activity.
+```sh
+make run LISTINGS_PATH="/path/to/listings"
+```
 
----
+The app opens Facebook in the selected browser. Sign in when prompted; that
+browser's profile keeps the session for future runs.
 
-## ✅ Setup
+## Listing folders
 
-Want help installing and configuring Facebook Marketplace Auto Poster? [Message me on WhatsApp](https://wa.me/254718448461) or email [haronkibetrutoh@gmail.com](mailto:haronkibetrutoh@gmail.com).
+Put each listing in its own subfolder under the listings directory. Each
+subfolder needs an `info.txt` file and its photos. Set `listing_type` to
+`items`, `houses`, or `vehicles` (values are case-insensitive).
 
----
+Item fields include `title`, `price`, `category`, `condition`, `description`,
+and optional comma-separated `tags`. House rentals require `rental_type`,
+`location`, `number_of_bedrooms`, `number_of_bathrooms`, `price_per_month`,
+and `description`. Vehicles require `vehicle_type`, `location`, `year`, `make`,
+`model`, `mileage`, `price`, `body_style`, `clean_title`, `vehicle_condition`,
+`fuel_type`, `transmission`, and `description`.
 
-## ✅ Who Is It For?
+Numbered photos such as `0.jpg`, `1.png`, and `2.webp` upload in numeric order.
+Limits are 6 photos for items, 50 for rentals, and 20 for vehicles.
 
-- Individual sellers who regularly list multiple products.
-- Small businesses managing inventory on Facebook Marketplace.
-- Phone dealers, electronics sellers, furniture sellers, and resellers.
-- Anyone who wants to reduce repetitive listing work.
+## Configuration
 
-Need to post vehicle inventory from a dealership website? [Contact me for a demo](https://wa.me/254718448461) of the dealership Chrome extension.
+`make run` passes `LISTINGS_PATH` to the app as `-listings-path`. The Makefile
+and CLI default to `/mnt/c/Users/KWANDAPCHUMBA/Documents/Mophones`.
 
----
+To run without Make, pass the path directly:
 
-## ✅ Privacy
+```sh
+go run . -listings-path="/path/to/listings"
+```
 
-Your Facebook login credentials are never shared with or stored directly by Facebook Marketplace Auto Poster.
+The app selects Chrome, Brave, then Edge automatically. It uses separate
+profiles for each browser; changing browsers does not share cookies or logins.
+If none are detected, Rod manages the Chromium fallback and downloads its
+binary if needed.
 
-Everything runs locally on your computer. Your Facebook session is kept in a dedicated Chrome profile inside the project folder, helping you maintain control of your account and data.
+## Privacy
 
----
+Browser profile data contains cookies and login state. The `browser_profiles/`
+directory is excluded from Git; do not share it. This tool does not provide
+anonymity or prevent websites from associating accounts. Follow Meta's terms
+and applicable laws, and review listings before publishing.
 
-## ✅ Why I Built It
+## Development
 
-As a regular Facebook Marketplace seller, I found that creating listings one by one was repetitive and time-consuming.
+```sh
+make test
+go vet ./...
+```
 
-I built Facebook Marketplace Auto Poster to make the process faster and easier—helping sellers save time, manage more inventory, and focus on making sales.
+## Support
 
----
-
-## ✅ Contact
-
-For setup support, customization, or a demo:
-
-- **Email:** [haronkibetrutoh@gmail.com](mailto:haronkibetrutoh@gmail.com)
-- **WhatsApp:** [+254 718 448 461](https://wa.me/254718448461)
-
----
-
-## ⭐ Support the Project
-
-If this project saves you time or helps your business, please consider giving it a star. Thank you!
+- Email: [haronkibetrutoh@gmail.com](mailto:haronkibetrutoh@gmail.com)
+- WhatsApp: [+254 718 448 461](https://wa.me/254718448461)
 
 ## License
 
 Proprietary software. All rights reserved.
-# Facebook-Marketplace-Auto-Poster

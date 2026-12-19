@@ -1,4 +1,5 @@
 .env*
 browser_profile/
+browser_profiles/
 chrome-error.log
 docs/images/postika-desktop-app.png

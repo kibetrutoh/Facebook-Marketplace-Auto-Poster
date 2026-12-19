@@ -2,13 +2,11 @@ package utils
 
 import (
 	"bufio"
-	"errors"
 	"fmt"
 	"hash/fnv"
 	"net"
 	"os"
 	"path/filepath"
-	"runtime"
 
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/launcher"
@@ -21,31 +19,33 @@ func Login() (*rod.Browser, *rod.Page) {
 	}
 
 	accountName := filepath.Base(cwd)
-	profileDir := filepath.Join(cwd, "browser_profile")
-	if err := os.MkdirAll(profileDir, 0o755); err != nil {
+	browserName, browserPath, err := selectBrowser()
+	if err != nil {
+		panic(err)
+	}
+	profileDir := browserProfileDir(cwd, browserName)
+	if err := os.MkdirAll(profileDir, 0o700); err != nil {
 		panic(err)
 	}
 
-	port, err := accountDebugPort(cwd)
+	port, err := accountDebugPort(profileDir)
 	if err != nil {
 		panic(err)
 	}
 
 	url := "https://web.facebook.com/"
 
-	fmt.Printf("Starting browser - Account: %s, Profile: %s, Port: %d\n", accountName, profileDir, port)
+	fmt.Printf("Starting browser - Account: %s, Browser: %s, Profile: %s, Port: %d\n", accountName, browserName, profileDir, port)
 
 	browserLauncher := launcher.NewUserMode()
-	if runtime.GOOS == "windows" {
-		chromePath, err := windowsChromePath()
-		if err != nil {
-			panic(err)
-		}
-		fmt.Printf("Using Google Chrome: %s\n", chromePath)
-		browserLauncher.Bin(chromePath)
+	if browserPath == "" {
+		fmt.Println("Using Rod-managed Chromium; Rod will download it if needed")
+	} else {
+		fmt.Printf("Using %s: %s\n", browserName, browserPath)
 	}
 
 	u := browserLauncher.
+		Bin(browserPath).
 		Leakless(true).
 		NoSandbox(true).
 		Headless(false).
@@ -73,35 +73,6 @@ func Login() (*rod.Browser, *rod.Page) {
 	}
 
 	return browser, page
-}
-
-func windowsChromePath() (string, error) {
-	installRoots := []string{
-		os.Getenv("ProgramW6432"),
-		os.Getenv("ProgramFiles"),
-		os.Getenv("ProgramFiles(x86)"),
-		os.Getenv("LOCALAPPDATA"),
-	}
-
-	for _, root := range installRoots {
-		if root == "" {
-			continue
-		}
-
-		path := filepath.Join(root, "Google", "Chrome", "Application", "chrome.exe")
-		info, err := os.Stat(path)
-		if err == nil {
-			if info.Mode().IsRegular() {
-				return path, nil
-			}
-			continue
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return "", fmt.Errorf("check Google Chrome at %q: %w", path, err)
-		}
-	}
-
-	return "", fmt.Errorf("Google Chrome not found in standard Windows installation locations")
 }
 
 func accountDebugPort(accountPath string) (int, error) {
