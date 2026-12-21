@@ -40,7 +40,7 @@ func selectMarketplaceLocation(page *rod.Page, query string) error {
 		return fmt.Errorf("search Marketplace location %q: %w", query, err)
 	}
 
-	options, labels, err := waitForRentalLocationOptions(page)
+	options, labels, err := waitForRentalLocationOptions(page, query)
 	if err != nil {
 		return fmt.Errorf("load Facebook location suggestions for %q: %w", query, err)
 	}
@@ -71,6 +71,7 @@ func selectMarketplaceLocation(page *rod.Page, query string) error {
 
 	expected := rentalLocationTokens(rentalLocationPrimaryText(labels[selectedIndex]))
 	for range 50 {
+		WaitForInternet()
 		fields, err = page.Elements(marketplaceLocationInputSelector)
 		if err == nil && len(fields) == 1 {
 			value, valueErr := fields[0].Property("value")
@@ -86,23 +87,54 @@ func selectMarketplaceLocation(page *rod.Page, query string) error {
 	return fmt.Errorf("Facebook did not confirm the selected Marketplace location %q", rentalLocationPrimaryText(labels[selectedIndex]))
 }
 
-func waitForRentalLocationOptions(page *rod.Page) ([]*rod.Element, []string, error) {
+func waitForRentalLocationOptions(page *rod.Page, query string) ([]*rod.Element, []string, error) {
 	deadline := time.Now().Add(8 * time.Second)
 	lastSignature := ""
 	stableSince := time.Time{}
+	retypeQuery := false
 
-	for time.Now().Before(deadline) {
+	for {
+		if WaitForInternet() {
+			retypeQuery = true
+		}
+		if retypeQuery {
+			if err := retypeMarketplaceLocationQuery(page, query); err != nil {
+				if ResumeAfterConnectionError(err) {
+					deadline = time.Now().Add(8 * time.Second)
+					continue
+				}
+				return nil, nil, err
+			}
+			deadline = time.Now().Add(8 * time.Second)
+			lastSignature = ""
+			stableSince = time.Time{}
+			retypeQuery = false
+		}
+
 		options, err := page.Elements(marketplaceLocationOptionsSelector)
 		if err != nil {
+			if ResumeAfterConnectionError(err) {
+				retypeQuery = true
+				deadline = time.Now().Add(8 * time.Second)
+				continue
+			}
 			return nil, nil, err
 		}
 		labels := make([]string, len(options))
 		for index, option := range options {
 			text, err := option.Text()
 			if err != nil {
+				if ResumeAfterConnectionError(err) {
+					retypeQuery = true
+					deadline = time.Now().Add(8 * time.Second)
+					break
+				}
 				return nil, nil, fmt.Errorf("read suggestion %d: %w", index+1, err)
 			}
 			labels[index] = rentalLocationPrimaryText(text)
+		}
+		if retypeQuery {
+			continue
 		}
 
 		if len(options) > 0 {
@@ -118,8 +150,28 @@ func waitForRentalLocationOptions(page *rod.Page) ([]*rod.Element, []string, err
 			stableSince = time.Time{}
 		}
 		time.Sleep(100 * time.Millisecond)
+		if !time.Now().Before(deadline) {
+			break
+		}
 	}
 	return nil, nil, fmt.Errorf("no stable location suggestions appeared")
+}
+
+func retypeMarketplaceLocationQuery(page *rod.Page, query string) error {
+	fields, err := page.Elements(marketplaceLocationInputSelector)
+	if err != nil {
+		return fmt.Errorf("find Marketplace location input after reconnection: %w", err)
+	}
+	if len(fields) != 1 {
+		return fmt.Errorf("unsupported Marketplace form after reconnection: found %d location inputs, want 1", len(fields))
+	}
+	if err := fields[0].SelectAllText(); err != nil {
+		return fmt.Errorf("select Marketplace location query after reconnection: %w", err)
+	}
+	if err := fields[0].Input(query); err != nil {
+		return fmt.Errorf("retry Marketplace location search %q: %w", query, err)
+	}
+	return nil
 }
 
 func bestRentalLocationOption(query string, labels []string) (int, int, error) {

@@ -8,11 +8,20 @@ import (
 
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/input"
+	"github.com/go-rod/rod/lib/proto"
 )
 
-func CreateListing(page *rod.Page, i Item, listingIndex int) {
+func CreateListing(page *rod.Page, i Item, listingIndex int) (retrySafe bool, err error) {
+	retrySafe = true
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("create item listing: %v", recovered)
+		}
+	}()
 
-	page = page.MustNavigate("https://www.facebook.com/marketplace/create/item").MustWaitLoad()
+	if err := navigateWithReconnect(page, "https://www.facebook.com/marketplace/create/item"); err != nil {
+		panic(fmt.Errorf("navigate to the item listing form: %w", err))
+	}
 	Logger.Info("NAVIGATED TO CREATE ITEM PAGE")
 	if page.MustHas(`div.x1n2onr6.x1ja2u2z.x9f619.x78zum5.xdt5ytf.x2lah0s.x193iq5w.xyamay9.x1l90r2v`) {
 		elements := page.MustElements(`div.x1n2onr6.x1ja2u2z.x9f619.x78zum5.xdt5ytf.x2lah0s.x193iq5w.xyamay9.x1l90r2v`)
@@ -102,33 +111,23 @@ func CreateListing(page *rod.Page, i Item, listingIndex int) {
 		panic("timed out waiting for the item audience step")
 	}
 
-	finishMarketplaceListing(page, listingIndex, i.Title, "item")
+	finishMarketplaceListing(page, listingIndex, i.Title, "item", func() {
+		retrySafe = false
+	})
+	return false, nil
 }
 
-func finishMarketplaceListing(page *rod.Page, listingIndex int, title, listingType string) {
-	// select suggested groups
-	groups := page.MustElements(`div[role="checkbox"]`)
-	Logger.Info("FOUND AUDIENCE GROUPS", "COUNT", len(groups))
-
-	groupIndexes := make(map[string]int, len(groups))
-	groupKeys := make([]string, 0, len(groups))
-	groupNameCounts := make(map[string]int, len(groups))
-	for index, group := range groups {
-		groupName := strings.ToLower(normalizeOptionText(group.MustText()))
-		if groupName == "" {
-			groupName = fmt.Sprintf("index:%d", index)
+func finishMarketplaceListing(page *rod.Page, listingIndex int, title, listingType string, beforePublish func()) {
+	WaitForInternet()
+	groups, groupKeys, err := readAudienceGroups(page)
+	for err != nil {
+		if !ResumeAfterConnectionError(err) {
+			panic(err)
 		}
-
-		occurrence := groupNameCounts[groupName]
-		groupNameCounts[groupName]++
-		groupKey := groupName
-		if occurrence > 0 {
-			groupKey = fmt.Sprintf("%s#%d", groupName, occurrence+1)
-		}
-
-		groupIndexes[groupKey] = index
-		groupKeys = append(groupKeys, groupKey)
+		Logger.Info("RETRYING AUDIENCE GROUP DISCOVERY AFTER RECONNECTION")
+		groups, groupKeys, err = readAudienceGroups(page)
 	}
+	Logger.Info("FOUND AUDIENCE GROUPS", "COUNT", len(groups))
 
 	uniqueGroupOrder := audienceGroupSelectionCycle.next(groupKeys, 0)
 	groupOrder := prioritizeAudienceGroupOrder(groupKeys, uniqueGroupOrder)
@@ -141,23 +140,22 @@ func finishMarketplaceListing(page *rod.Page, listingIndex int, title, listingTy
 
 	tickedGroups := 0
 	for _, groupKey := range groupOrder {
-		group := groups[groupIndexes[groupKey]]
-		checked, disabled := audienceCheckboxState(group, groupKey, "all_visible_selection")
+		checked, disabled, err := retryAudienceGroupSelection(
+			groupKey,
+			func() (bool, bool, error) {
+				return selectAudienceGroup(page, groupKey)
+			},
+			func() { WaitForInternet() },
+			ResumeAfterConnectionError,
+		)
+		if err != nil {
+			panic(err)
+		}
 		if checked {
 			audienceGroupSelectionCycle.markSelected(groupKey)
 			tickedGroups++
-			continue
-		}
-		if disabled {
+		} else if disabled {
 			Logger.Info("SKIPPING DISABLED AUDIENCE GROUP", "GROUP", groupKey)
-			continue
-		}
-
-		group.MustClick()
-		time.Sleep(100 * time.Millisecond)
-		if checkboxIsChecked(group) {
-			audienceGroupSelectionCycle.markSelected(groupKey)
-			tickedGroups++
 		} else {
 			Logger.Warn("AUDIENCE GROUP SELECTION NOT CONFIRMED", "GROUP", groupKey)
 		}
@@ -165,10 +163,10 @@ func finishMarketplaceListing(page *rod.Page, listingIndex int, title, listingTy
 	Logger.Info("SELECTED AUDIENCE GROUPS", "COUNT", tickedGroups)
 
 	if listingType != "item" {
-		if !waitForStructuralPostButton(page) {
+		if !waitForStructuralPostButton(page, beforePublish) {
 			panic("timed out waiting for the listing publish button")
 		}
-	} else if !waitForPostButton(page) {
+	} else if !waitForPostButton(page, beforePublish) {
 		panic("timed out waiting for the item publish button")
 	}
 
@@ -186,6 +184,81 @@ func finishMarketplaceListing(page *rod.Page, listingIndex int, title, listingTy
 	default:
 		Logger.Info("PUBLISHED LISTING", "TITLE", title, "LISTING_TYPE", listingType)
 	}
+}
+
+func retryAudienceGroupSelection(
+	groupKey string,
+	selectGroup func() (bool, bool, error),
+	waitForInternet func(),
+	resumeAfterError func(error) bool,
+) (bool, bool, error) {
+	for {
+		waitForInternet()
+		checked, disabled, err := selectGroup()
+		if err == nil {
+			return checked, disabled, nil
+		}
+		if !resumeAfterError(err) {
+			return false, false, err
+		}
+		Logger.Info("RESUMING AUDIENCE GROUP SELECTION AFTER RECONNECTION", "GROUP", groupKey)
+	}
+}
+
+func readAudienceGroups(page *rod.Page) (groups []*rod.Element, groupKeys []string, err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("read audience groups: %v", recovered)
+		}
+	}()
+
+	groups = page.MustElements(`div[role="checkbox"]`)
+	groupKeys = make([]string, 0, len(groups))
+	groupNameCounts := make(map[string]int, len(groups))
+	for index, group := range groups {
+		groupKeys = append(groupKeys, audienceGroupKey(group.MustText(), index, groupNameCounts))
+	}
+	return groups, groupKeys, nil
+}
+
+func selectAudienceGroup(page *rod.Page, groupKey string) (checked, disabled bool, err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("select audience group %q: %v", groupKey, recovered)
+		}
+	}()
+
+	groups := page.MustElements(`div[role="checkbox"]`)
+	groupNameCounts := make(map[string]int, len(groups))
+	for index, group := range groups {
+		if audienceGroupKey(group.MustText(), index, groupNameCounts) != groupKey {
+			continue
+		}
+
+		checked, disabled = audienceCheckboxState(group, groupKey, "all_visible_selection")
+		if checked || disabled {
+			return checked, disabled, nil
+		}
+
+		group.MustClick()
+		time.Sleep(100 * time.Millisecond)
+		return checkboxIsChecked(group), false, nil
+	}
+	return false, false, fmt.Errorf("audience group %q is no longer visible", groupKey)
+}
+
+func audienceGroupKey(name string, index int, nameCounts map[string]int) string {
+	groupName := strings.ToLower(normalizeOptionText(name))
+	if groupName == "" {
+		groupName = fmt.Sprintf("index:%d", index)
+	}
+
+	occurrence := nameCounts[groupName]
+	nameCounts[groupName]++
+	if occurrence > 0 {
+		return fmt.Sprintf("%s#%d", groupName, occurrence+1)
+	}
+	return groupName
 }
 
 func prioritizeAudienceGroupOrder(groupKeys, uniqueGroupKeys []string) []string {
@@ -269,6 +342,7 @@ func waitForNextPage(page *rod.Page, listingType string, timeoutSeconds int) boo
 	maxRetries := timeoutSeconds / 3 // Convert timeout to retry count
 
 	for i := range maxRetries {
+		WaitForInternet()
 		currentURL := page.MustInfo().URL
 
 		current, err := url.Parse(currentURL)
@@ -286,11 +360,12 @@ func waitForNextPage(page *rod.Page, listingType string, timeoutSeconds int) boo
 	return false
 }
 
-func waitForPostButton(page *rod.Page) bool {
+func waitForPostButton(page *rod.Page, beforePublish func()) bool {
 	maxRetries := 60 // Max retries (2 seconds per retry → 120 seconds)
 	var postButton *rod.Element
 
 	for range maxRetries {
+		WaitForInternet()
 		postButton = page.MustElement(`div[aria-label="Publish"]`)
 		if postButton == nil {
 			Logger.Info("POST BUTTON NOT FOUND, RETRYING")
@@ -301,6 +376,9 @@ func waitForPostButton(page *rod.Page) bool {
 		ariaDisabled, err := postButton.Attribute("aria-disabled")
 		if err == nil && ariaDisabled == nil {
 			Logger.Info("POST BUTTON IS READY, CLICKING")
+			if beforePublish != nil {
+				beforePublish()
+			}
 			postButton.MustClick()
 			return true
 		}
@@ -313,10 +391,11 @@ func waitForPostButton(page *rod.Page) bool {
 	return false
 }
 
-func waitForStructuralPostButton(page *rod.Page) bool {
+func waitForStructuralPostButton(page *rod.Page, beforePublish func()) bool {
 	maxRetries := 60
 
 	for range maxRetries {
+		WaitForInternet()
 		buttons := page.MustElements(`[role="main"] [role="button"]`)
 		if len(buttons) == 0 {
 			Logger.Info("POST BUTTON NOT FOUND, RETRYING")
@@ -330,6 +409,9 @@ func waitForStructuralPostButton(page *rod.Page) bool {
 		isDisabled := disabled != nil || ariaErr == nil && ariaDisabled != nil && strings.EqualFold(strings.TrimSpace(*ariaDisabled), "true")
 		if ariaErr == nil && disabledErr == nil && !isDisabled {
 			Logger.Info("POST BUTTON IS READY, CLICKING")
+			if beforePublish != nil {
+				beforePublish()
+			}
 			postButton.MustClick()
 			return true
 		}
@@ -346,6 +428,7 @@ func waitForPublishing(page *rod.Page, title string) bool {
 	maxRetries := 60 // (2 seconds per retry → 120 seconds total)
 
 	for i := range maxRetries {
+		WaitForInternet()
 		currentURL := page.MustInfo().URL
 
 		// First, check if the item was published
@@ -374,6 +457,7 @@ func waitForItemFormLabel(page *rod.Page, fieldName string) (*rod.Element, error
 	lastLog := time.Time{}
 
 	for {
+		WaitForInternet()
 		labels, err := page.Elements(`[role="main"] label`)
 		if err != nil {
 			return nil, fmt.Errorf("find item form labels: %w", err)
@@ -411,19 +495,49 @@ func selectDrawerOption(page *rod.Page, value string, fieldName string, selector
 		panic(fmt.Errorf("unsupported listing dropdown field %q", fieldName))
 	}
 
-	trigger, err := waitForItemFormDropdown(page, triggerSelector, fieldName)
-	if err != nil {
-		panic(err)
+	reopenAfterReconnect := false
+	if err := setFormDropdownOpen(page, triggerSelector, fieldName, false); err != nil {
+		if !ResumeAfterConnectionError(err) {
+			panic(err)
+		}
+		reopenAfterReconnect = true
 	}
-	trigger.MustClick()
 	startedAt := time.Now()
 	lastLog := time.Time{}
 
 	for {
+		if WaitForInternet() {
+			reopenAfterReconnect = true
+			startedAt = time.Now()
+		}
+		if reopenAfterReconnect {
+			Logger.Info("REOPENING ITEM DROPDOWN AFTER RECONNECTION", "FIELD", fieldName)
+			if err := setFormDropdownOpen(page, triggerSelector, fieldName, true); err != nil {
+				if ResumeAfterConnectionError(err) {
+					startedAt = time.Now()
+					continue
+				}
+				panic(err)
+			}
+			reopenAfterReconnect = false
+		}
+
 		for _, selector := range selectors {
-			if clickMatchingOption(page, selector, normalizedValue, value, fieldName) {
+			selected, err := clickMatchingOption(page, selector, normalizedValue, value, fieldName)
+			if err != nil {
+				if ResumeAfterConnectionError(err) {
+					reopenAfterReconnect = true
+					startedAt = time.Now()
+					break
+				}
+				panic(err)
+			}
+			if selected {
 				return
 			}
+		}
+		if reopenAfterReconnect {
+			continue
 		}
 		if lastLog.IsZero() || time.Since(lastLog) >= 15*time.Second {
 			Logger.Info(
@@ -434,69 +548,164 @@ func selectDrawerOption(page *rod.Page, value string, fieldName string, selector
 			)
 			lastLog = time.Now()
 		}
+		if time.Since(startedAt) >= 60*time.Second {
+			panic(fmt.Errorf("timed out waiting for %s dropdown option %q", strings.ToLower(fieldName), value))
+		}
 		time.Sleep(time.Second)
 	}
 }
 
-func waitForItemFormDropdown(page *rod.Page, selector, fieldName string) (*rod.Element, error) {
+func setFormDropdownOpen(page *rod.Page, selector, fieldName string, reopen bool) error {
+	for attempt := 1; attempt <= 3; attempt++ {
+		trigger, err := waitForFormDropdown(page, selector, fieldName)
+		if err != nil {
+			return err
+		}
+
+		expanded, err := trigger.Attribute("aria-expanded")
+		if err != nil {
+			return fmt.Errorf("read %s dropdown state: %w", strings.ToLower(fieldName), err)
+		}
+		isExpanded := expanded != nil && strings.EqualFold(strings.TrimSpace(*expanded), "true")
+		if isExpanded && !reopen {
+			return nil
+		}
+		if isExpanded {
+			if err := trigger.Click(proto.InputMouseButtonLeft, 1); err != nil {
+				return fmt.Errorf("close %s dropdown before reopening: %w", strings.ToLower(fieldName), err)
+			}
+			if err := waitForFormDropdownState(page, selector, fieldName, false); err != nil {
+				return err
+			}
+			trigger, err = waitForFormDropdown(page, selector, fieldName)
+			if err != nil {
+				return err
+			}
+		}
+		if err := trigger.Click(proto.InputMouseButtonLeft, 1); err != nil {
+			return fmt.Errorf("open %s dropdown: %w", strings.ToLower(fieldName), err)
+		}
+		if err := waitForFormDropdownState(page, selector, fieldName, true); err == nil {
+			return nil
+		} else {
+			Logger.Warn("ITEM DROPDOWN DID NOT OPEN", "FIELD", fieldName, "ATTEMPT", attempt, "ERR", err)
+		}
+		reopen = false
+	}
+	return fmt.Errorf("could not open %s dropdown after three attempts", strings.ToLower(fieldName))
+}
+
+func waitForFormDropdownState(page *rod.Page, selector, fieldName string, wantExpanded bool) error {
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if WaitForInternet() {
+			deadline = time.Now().Add(5 * time.Second)
+		}
+		dropdowns, err := page.Elements(selector)
+		if err != nil {
+			return fmt.Errorf("check %s dropdown state: %w", strings.ToLower(fieldName), err)
+		}
+		if len(dropdowns) > 0 {
+			expanded, err := dropdowns[0].Attribute("aria-expanded")
+			if err != nil {
+				return fmt.Errorf("read %s dropdown state: %w", strings.ToLower(fieldName), err)
+			}
+			isExpanded := expanded != nil && strings.EqualFold(strings.TrimSpace(*expanded), "true")
+			if isExpanded == wantExpanded {
+				return nil
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return fmt.Errorf("%s dropdown did not become expanded=%t", strings.ToLower(fieldName), wantExpanded)
+}
+
+func waitForFormDropdown(page *rod.Page, selector, fieldName string) (*rod.Element, error) {
 	startedAt := time.Now()
 	lastLog := time.Time{}
 
 	for {
+		if WaitForInternet() {
+			startedAt = time.Now()
+		}
 		dropdowns, err := page.Elements(selector)
 		if err != nil {
-			return nil, fmt.Errorf("find item %s dropdown: %w", strings.ToLower(fieldName), err)
+			return nil, fmt.Errorf("find %s dropdown: %w", strings.ToLower(fieldName), err)
 		}
-		if len(dropdowns) > 0 {
-			Logger.Info("ITEM DROPDOWN READY", "FIELD", fieldName)
-			return dropdowns[0], nil
+		for _, dropdown := range dropdowns {
+			text, err := dropdown.Text()
+			if err != nil {
+				return nil, fmt.Errorf("read %s dropdown label: %w", strings.ToLower(fieldName), err)
+			}
+			if normalizeOptionText(text) == strings.ToLower(fieldName) {
+				Logger.Info("FORM DROPDOWN READY", "FIELD", fieldName)
+				return dropdown, nil
+			}
 		}
 		if lastLog.IsZero() || time.Since(lastLog) >= 15*time.Second {
 			Logger.Info(
-				"WAITING FOR ITEM DROPDOWN",
+				"WAITING FOR FORM DROPDOWN",
 				"FIELD", fieldName,
 				"WAITED", time.Since(startedAt).Round(time.Second),
 				"SELECTOR", selector,
 			)
 			lastLog = time.Now()
 		}
+		if time.Since(startedAt) >= 60*time.Second {
+			return nil, fmt.Errorf("timed out waiting for %s dropdown", strings.ToLower(fieldName))
+		}
 		time.Sleep(time.Second)
 	}
 }
 
-func clickMatchingOption(page *rod.Page, selector string, normalizedValue string, rawValue string, fieldName string) bool {
-	options := page.MustElements(selector)
+func clickMatchingOption(page *rod.Page, selector string, normalizedValue string, rawValue string, fieldName string) (bool, error) {
+	options, err := page.Elements(selector)
+	if err != nil {
+		return false, fmt.Errorf("find %s options using %q: %w", strings.ToLower(fieldName), selector, err)
+	}
 	if len(options) == 0 {
-		return false
+		return false, nil
 	}
 
 	for _, option := range options {
-		optionText := normalizeOptionText(option.MustText())
+		text, err := option.Text()
+		if err != nil {
+			return false, fmt.Errorf("read %s option text: %w", strings.ToLower(fieldName), err)
+		}
+		optionText := normalizeOptionText(text)
 		if optionText == "" {
 			continue
 		}
 
 		if optionText == normalizedValue {
-			Logger.Info("MATCHED DRAWER OPTION", "FIELD", fieldName, "TARGET", rawValue, "SELECTOR", selector, "OPTION_TEXT", option.MustText())
-			option.MustClick()
+			Logger.Info("MATCHED DRAWER OPTION", "FIELD", fieldName, "TARGET", rawValue, "SELECTOR", selector, "OPTION_TEXT", text)
+			if err := option.Click(proto.InputMouseButtonLeft, 1); err != nil {
+				return false, fmt.Errorf("select %s option %q: %w", strings.ToLower(fieldName), rawValue, err)
+			}
 			time.Sleep(500 * time.Millisecond)
-			return true
+			return true, nil
 		}
 	}
 
 	for _, option := range options {
-		optionText := normalizeOptionText(option.MustText())
+		text, err := option.Text()
+		if err != nil {
+			return false, fmt.Errorf("read %s option text: %w", strings.ToLower(fieldName), err)
+		}
+		optionText := normalizeOptionText(text)
 		if optionText == "" || !strings.Contains(optionText, normalizedValue) {
 			continue
 		}
 
-		Logger.Info("MATCHED DRAWER OPTION", "FIELD", fieldName, "TARGET", rawValue, "SELECTOR", selector, "OPTION_TEXT", option.MustText())
-		option.MustClick()
+		Logger.Info("MATCHED DRAWER OPTION", "FIELD", fieldName, "TARGET", rawValue, "SELECTOR", selector, "OPTION_TEXT", text)
+		if err := option.Click(proto.InputMouseButtonLeft, 1); err != nil {
+			return false, fmt.Errorf("select %s option %q: %w", strings.ToLower(fieldName), rawValue, err)
+		}
 		time.Sleep(500 * time.Millisecond)
-		return true
+		return true, nil
 	}
 
-	return false
+	return false, nil
 }
 
 func normalizeOptionText(text string) string {

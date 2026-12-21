@@ -4,58 +4,73 @@ import (
 	"flag"
 	"fmt"
 	"math/rand/v2"
+	"os"
+	"strings"
 	"time"
 
 	"facebook-marketplace-listing-tool/utils"
+
+	"github.com/go-rod/rod"
 )
 
 type appConfig struct {
 	listingsPath string
+	minDelay     time.Duration
+	maxDelay     time.Duration
 }
 
 func main() {
 	config := appConfig{}
-	flag.StringVar(&config.listingsPath, "listings-path", "/mnt/c/Users/KWANDAPCHUMBA/Documents/Mophones", "directory containing listing folders")
+	flag.StringVar(&config.listingsPath, "listings-path", "", "directory containing listing folders (required)")
+	flag.DurationVar(&config.minDelay, "min-delay", 0, "minimum randomized delay between listings (required, e.g. 30s)")
+	flag.DurationVar(&config.maxDelay, "max-delay", 0, "maximum randomized delay between listings (required, e.g. 60s)")
 	flag.Parse()
-
-	for {
-		cycleStartedAt := time.Now()
-		utils.Logger.Info("STARTING POSTING CYCLE")
-		if keepBrowserOpen := runCycle(config); keepBrowserOpen {
-			utils.Logger.Info("POSTING CYCLE PAUSED FOR DEBUGGING", "ACTION", "Stop the process after debugging")
-			select {}
-		}
-
-		cycleDuration := time.Since(cycleStartedAt).Round(time.Second)
-		cycleInterval := time.Duration(rand.IntN(11)+20) * time.Minute
-		utils.Logger.Info(
-			"POSTING CYCLE COMPLETED",
-			"DURATION", cycleDuration,
-			"NEXT_CYCLE_IN", cycleInterval,
-		)
-		time.Sleep(cycleInterval)
+	if err := validateConfig(config); err != nil {
+		fmt.Fprintf(os.Stderr, "configuration error: %v\n", err)
+		fmt.Fprintln(os.Stderr, `Usage: go run . -listings-path="/path/to/listings" -min-delay=30s -max-delay=60s`)
+		os.Exit(2)
 	}
+
+	utils.StartConnectivityMonitor()
+	utils.WaitForInternet()
+	runStartedAt := time.Now()
+	utils.Logger.Info("STARTING POSTING RUN")
+	if keepBrowserOpen := runPostingRun(config); keepBrowserOpen {
+		utils.Logger.Info("POSTING RUN PAUSED FOR DEBUGGING", "ACTION", "Stop the process after debugging")
+		select {}
+	}
+
+	utils.Logger.Info("POSTING RUN COMPLETED", "DURATION", time.Since(runStartedAt).Round(time.Second))
 }
 
-func runCycle(config appConfig) (leaveBrowserOpen bool) {
-	browser, page := utils.Login()
+func runPostingRun(config appConfig) (leaveBrowserOpen bool) {
+	var browser *rod.Browser
+	var page *rod.Page
 	defer func() {
+		if recovered := recover(); recovered != nil {
+			err := fmt.Errorf("posting run startup failed: %v", recovered)
+			if utils.ResumeAfterConnectionError(err) {
+				utils.Logger.Warn("POSTING RUN WAS INTERRUPTED BY THE CONNECTION FAILURE.")
+			}
+			utils.Logger.Error("POSTING RUN FAILED", "ERR", err)
+			leaveBrowserOpen = false
+		}
 		if leaveBrowserOpen {
 			utils.Logger.Info("LEAVING BROWSER OPEN FOR DEBUGGING")
 			return
 		}
-		if err := browser.Close(); err != nil {
-			utils.Logger.Warn("FAILED TO CLOSE BROWSER", "ERR", err)
+		if page != nil {
+			if err := page.Close(); err != nil {
+				utils.Logger.Warn("FAILED TO CLOSE PAGE", "ERR", err)
+			}
+		}
+		if browser != nil {
+			if err := browser.Close(); err != nil {
+				utils.Logger.Warn("FAILED TO CLOSE BROWSER", "ERR", err)
+			}
 		}
 	}()
-	defer func() {
-		if leaveBrowserOpen {
-			return
-		}
-		if err := page.Close(); err != nil {
-			utils.Logger.Warn("FAILED TO CLOSE PAGE", "ERR", err)
-		}
-	}()
+	browser, page = utils.Login()
 
 	listingsPath := config.listingsPath
 
@@ -71,25 +86,22 @@ func runCycle(config appConfig) (leaveBrowserOpen bool) {
 
 	startedAt := time.Now()
 	createdListings := 0
-	var cycleErr error
+	var runErr error
 	defer func() {
 		duration := time.Since(startedAt).Round(time.Second)
 		if recovered := recover(); recovered != nil {
-			utils.Logger.Error(
-				fmt.Sprintf("TOOK %.2f MINUTES TO CREATE %d LISTINGS BEFORE FAILURE", duration.Minutes(), createdListings),
-				"COUNT", createdListings,
-				"DURATION", duration,
-				"ERR", recovered,
-			)
-			panic(recovered)
+			runErr = fmt.Errorf("posting run interrupted: %v", recovered)
+			if utils.ResumeAfterConnectionError(runErr) {
+				utils.Logger.Warn("CURRENT LISTING COULD NOT BE RESUMED SAFELY.")
+			}
 		}
 
-		if cycleErr != nil {
+		if runErr != nil {
 			utils.Logger.Error(
 				fmt.Sprintf("TOOK %.2f MINUTES TO CREATE %d LISTINGS BEFORE FAILURE", duration.Minutes(), createdListings),
 				"COUNT", createdListings,
 				"DURATION", duration,
-				"ERR", cycleErr,
+				"ERR", runErr,
 			)
 			return
 		}
@@ -102,6 +114,7 @@ func runCycle(config appConfig) (leaveBrowserOpen bool) {
 	}()
 
 	for i, listing := range listings {
+		utils.WaitForInternet()
 		utils.Logger.Info("PREPARING LISTING",
 			"INDEX", i+1,
 			"TOTAL", len(listings),
@@ -120,7 +133,29 @@ func runCycle(config appConfig) (leaveBrowserOpen bool) {
 				"IMAGES", len(listing.Item.Images),
 			)
 			utils.Logger.Info("CREATING ITEM LISTING", "TITLE", listing.Item.Title)
-			utils.CreateListing(page, listing.Item, i)
+			safeRetries := 0
+			for {
+				retrySafe, err := utils.CreateListing(page, listing.Item, i)
+				if err == nil {
+					break
+				}
+				if retrySafe && utils.ResumeAfterConnectionError(err) {
+					utils.Logger.Info("RESTARTING ITEM LISTING AFTER RECONNECTION", "FOLDER", listing.Folder)
+					continue
+				}
+				if retrySafe && safeRetries == 0 {
+					safeRetries++
+					utils.Logger.Warn("RESTARTING ITEM LISTING AFTER A RECOVERABLE PRE-PUBLISH FAILURE", "FOLDER", listing.Folder, "ERR", err)
+					continue
+				}
+				runErr = fmt.Errorf("item folder %q: %w", listing.Folder, err)
+				if !retrySafe && utils.ResumeAfterConnectionError(err) {
+					utils.Logger.Warn("ITEM PUBLISH RESULT IS UNCERTAIN AFTER RECONNECTION. NOT RETRYING TO AVOID A DUPLICATE POST.")
+					return
+				}
+				leaveBrowserOpen = true
+				return
+			}
 		case utils.ListingHouses:
 			utils.Logger.Info("HOUSE RENTAL DETAILS",
 				"RENTAL_TYPE", listing.Rental.RentalType,
@@ -130,8 +165,26 @@ func runCycle(config appConfig) (leaveBrowserOpen bool) {
 				"IMAGES", len(listing.Rental.Images),
 			)
 			utils.Logger.Info("CREATING HOUSE RENTAL LISTING", "FOLDER", listing.Folder)
-			if err := utils.CreateHouseRentalListing(page, listing.Rental, i); err != nil {
-				cycleErr = fmt.Errorf("house rental folder %q: %w", listing.Folder, err)
+			safeRetries := 0
+			for {
+				err := utils.CreateHouseRentalListing(page, listing.Rental, i)
+				if err == nil {
+					break
+				}
+				if utils.IsSafeToRetryListing(err) && utils.ResumeAfterConnectionError(err) {
+					utils.Logger.Info("RESTARTING HOUSE RENTAL LISTING AFTER RECONNECTION", "FOLDER", listing.Folder)
+					continue
+				}
+				if utils.IsSafeToRetryListing(err) && safeRetries == 0 {
+					safeRetries++
+					utils.Logger.Warn("RESTARTING HOUSE RENTAL LISTING AFTER A RECOVERABLE PRE-PUBLISH FAILURE", "FOLDER", listing.Folder, "ERR", err)
+					continue
+				}
+				runErr = fmt.Errorf("house rental folder %q: %w", listing.Folder, err)
+				if !utils.IsSafeToRetryListing(err) && utils.ResumeAfterConnectionError(err) {
+					utils.Logger.Warn("HOUSE RENTAL PUBLISH RESULT IS UNCERTAIN AFTER RECONNECTION. NOT RETRYING TO AVOID A DUPLICATE POST.")
+					return
+				}
 				leaveBrowserOpen = true
 				return
 			}
@@ -151,13 +204,31 @@ func runCycle(config appConfig) (leaveBrowserOpen bool) {
 				"IMAGES", len(listing.Vehicle.Images),
 			)
 			utils.Logger.Info("CREATING VEHICLE LISTING", "FOLDER", listing.Folder)
-			if err := utils.CreateVehicleListing(page, listing.Vehicle, i); err != nil {
-				cycleErr = fmt.Errorf("vehicle folder %q: %w", listing.Folder, err)
+			safeRetries := 0
+			for {
+				err := utils.CreateVehicleListing(page, listing.Vehicle, i)
+				if err == nil {
+					break
+				}
+				if utils.IsSafeToRetryListing(err) && utils.ResumeAfterConnectionError(err) {
+					utils.Logger.Info("RESTARTING VEHICLE LISTING AFTER RECONNECTION", "FOLDER", listing.Folder)
+					continue
+				}
+				if utils.IsSafeToRetryListing(err) && safeRetries == 0 {
+					safeRetries++
+					utils.Logger.Warn("RESTARTING VEHICLE LISTING AFTER A RECOVERABLE PRE-PUBLISH FAILURE", "FOLDER", listing.Folder, "ERR", err)
+					continue
+				}
+				runErr = fmt.Errorf("vehicle folder %q: %w", listing.Folder, err)
+				if !utils.IsSafeToRetryListing(err) && utils.ResumeAfterConnectionError(err) {
+					utils.Logger.Warn("VEHICLE PUBLISH RESULT IS UNCERTAIN AFTER RECONNECTION. NOT RETRYING TO AVOID A DUPLICATE POST.")
+					return
+				}
 				leaveBrowserOpen = true
 				return
 			}
 		default:
-			cycleErr = fmt.Errorf("unsupported listing type %q in folder %q", listing.Type, listing.Folder)
+			runErr = fmt.Errorf("unsupported listing type %q in folder %q", listing.Type, listing.Folder)
 			return
 		}
 		createdListings++
@@ -167,10 +238,29 @@ func runCycle(config appConfig) (leaveBrowserOpen bool) {
 			continue
 		}
 
-		// Sleep for a random duration between 30 and 60 seconds before the next item.
-		duration := time.Duration(rand.IntN(31)+30) * time.Second
+		duration := randomizedDelay(config.minDelay, config.maxDelay)
 		utils.Logger.Info("SLEEPING BEFORE NEXT ITEM", "DURATION", duration)
 		time.Sleep(duration)
 	}
 	return false
+}
+
+func validateConfig(config appConfig) error {
+	if strings.TrimSpace(config.listingsPath) == "" {
+		return fmt.Errorf("-listings-path is required")
+	}
+	if config.minDelay <= 0 {
+		return fmt.Errorf("-min-delay must be greater than zero")
+	}
+	if config.maxDelay <= 0 {
+		return fmt.Errorf("-max-delay must be greater than zero")
+	}
+	if config.maxDelay < config.minDelay {
+		return fmt.Errorf("-max-delay must be greater than or equal to -min-delay")
+	}
+	return nil
+}
+
+func randomizedDelay(minDelay, maxDelay time.Duration) time.Duration {
+	return minDelay + time.Duration(rand.Int64N(int64(maxDelay-minDelay)+1))
 }

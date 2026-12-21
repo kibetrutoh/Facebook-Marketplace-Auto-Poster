@@ -57,7 +57,11 @@ func Login() (*rod.Browser, *rod.Page) {
 
 	browser := rod.New().ControlURL(u).MustConnect().NoDefaultDevice()
 
-	page := browser.MustPage(url).MustWindowMaximize().MustWaitLoad().MustWaitDOMStable()
+	page := browser.MustPage("about:blank").MustWindowMaximize()
+	if err := navigateWithReconnect(page, url); err != nil {
+		panic(fmt.Errorf("navigate to Facebook login: %w", err))
+	}
+	page.MustWaitDOMStable()
 
 	fmt.Println("⏳ Initializing Facebook login")
 

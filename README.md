@@ -7,9 +7,19 @@ listing details and photos.
 
 - Item, house-rental, and vehicle listings.
 - Fills listing details, uploads photos, and selects suggested audience groups.
+- Processes listings once per app run; start the app again to run another pass.
+- Waits a randomized, user-configured interval between listings.
 - Automatically uses the first installed browser in this order: Chrome, Brave,
   then Microsoft Edge. If none are found, Rod manages a Chromium fallback.
 - Stores browser sessions separately in `browser_profiles/`.
+- Uses colored log levels in terminals and highlights key audience-selection
+  diagnostics such as phase, state, and checkbox status.
+- Pauses listing automation when internet connectivity is lost, updates a live
+  outage timer every second in the terminal, and resumes at the next
+  browser-work checkpoint after reconnection, reopening field dropdowns when
+  needed, retrying location suggestions, and continuing between audience group
+  selections. When output is redirected, it logs the duration every five
+  seconds instead.
 
 ## Requirements
 
@@ -26,15 +36,16 @@ Firefox is not supported.
 git clone https://github.com/kibetrutoh/Facebook-Marketplace-Auto-Poster.git
 cd Facebook-Marketplace-Auto-Poster
 go mod download
-make run
+make run LISTINGS_PATH="/path/to/listings" MIN_DELAY=30s MAX_DELAY=60s
 ```
 
-By default, listings are read from
-`/mnt/c/Users/KWANDAPCHUMBA/Documents/Mophones`. To use another folder:
-
-```sh
-make run LISTINGS_PATH="/path/to/listings"
-```
+The listings path and both delay bounds are required; the app has no defaults
+for them. Both delays must be positive Go durations, and the maximum must not
+be less than the minimum. The app randomizes the wait inclusively between the
+bounds; setting them equal gives a fixed delay. Missing or invalid settings
+produce a configuration error and stop the app before posting starts.
+If required settings are missing, the error output includes the full command
+template for the method used (`make run` or `go run`).
 
 The app opens Facebook in the selected browser. Sign in when prompted; that
 browser's profile keeps the session for future runs.
@@ -57,13 +68,15 @@ Limits are 6 photos for items, 50 for rentals, and 20 for vehicles.
 
 ## Configuration
 
-`make run` passes `LISTINGS_PATH` to the app as `-listings-path`. The Makefile
-and CLI default to `/mnt/c/Users/KWANDAPCHUMBA/Documents/Mophones`.
+`make run` requires `LISTINGS_PATH`, `MIN_DELAY`, and `MAX_DELAY`. Delay values
+use Go duration syntax, such as `30s` or `2m`; both must be positive, and the
+maximum must not be less than the minimum. No value is substituted when any
+setting is omitted.
 
-To run without Make, pass the path directly:
+To run without Make, pass all settings directly:
 
 ```sh
-go run . -listings-path="/path/to/listings"
+go run . -listings-path="/path/to/listings" -min-delay=30s -max-delay=60s
 ```
 
 The app selects Chrome, Brave, then Edge automatically. It uses separate

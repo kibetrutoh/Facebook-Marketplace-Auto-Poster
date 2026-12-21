@@ -12,7 +12,17 @@ import (
 const marketplaceRentalURL = "https://web.facebook.com/marketplace/create/rental"
 const rentalTypeDropdownSelector = `[role="main"] label[role="combobox"][aria-haspopup="listbox"]`
 
-func CreateHouseRentalListing(page *rod.Page, rental HouseRental, listingIndex int) error {
+func CreateHouseRentalListing(page *rod.Page, rental HouseRental, listingIndex int) (err error) {
+	retrySafe := true
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("create house rental listing: %v", recovered)
+		}
+		if err != nil {
+			err = &listingAttemptError{err: err, retrySafe: retrySafe}
+		}
+	}()
+
 	if err := validateHouseRental(rental); err != nil {
 		return err
 	}
@@ -23,11 +33,8 @@ func CreateHouseRentalListing(page *rod.Page, rental HouseRental, listingIndex i
 		return fmt.Errorf("house rental listing exceeds Facebook's 50-photo limit")
 	}
 
-	if err := page.Navigate(marketplaceRentalURL); err != nil {
+	if err := navigateWithReconnect(page, marketplaceRentalURL); err != nil {
 		return fmt.Errorf("navigate to the house rental form: %w", err)
-	}
-	if err := page.WaitLoad(); err != nil {
-		return fmt.Errorf("wait for the house rental form: %w", err)
 	}
 	Logger.Info("NAVIGATED TO CREATE HOUSE RENTAL PAGE")
 
@@ -96,7 +103,9 @@ func CreateHouseRentalListing(page *rod.Page, rental HouseRental, listingIndex i
 	}
 
 	title := strings.TrimSpace(strings.SplitN(rental.Description, "\n", 2)[0])
-	finishMarketplaceListing(page, listingIndex, title, "house_rental")
+	finishMarketplaceListing(page, listingIndex, title, "house_rental", func() {
+		retrySafe = false
+	})
 	return nil
 }
 
@@ -121,33 +130,19 @@ func chooseRentalType(page *rod.Page, value string) error {
 		return err
 	}
 
-	dropdown, err := waitForRentalTypeDropdown(page)
-	if err != nil {
-		return err
-	}
-
-	if err := dropdown.Click(proto.InputMouseButtonLeft, 1); err != nil {
+	if err := setFormDropdownOpen(page, rentalTypeDropdownSelector, "rental type", false); err != nil {
 		return fmt.Errorf("open rental type dropdown: %w", err)
 	}
-	var options []*rod.Element
-	for range 50 {
-		options, err = page.Elements(`[role="listbox"] [role="option"]`)
-		if err != nil {
-			return fmt.Errorf("find rental type options: %w", err)
-		}
-		if len(options) > 0 {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	if len(options) != 4 {
-		return fmt.Errorf("unsupported rental-type menu: found %d options, want 4", len(options))
+	options, err := waitForRentalTypeOptions(page)
+	if err != nil {
+		return err
 	}
 	if err := options[index].Click(proto.InputMouseButtonLeft, 1); err != nil {
 		return fmt.Errorf("select rental type option %d: %w", index, err)
 	}
 
 	for range 30 {
+		WaitForInternet()
 		dropdowns, queryErr := page.Elements(rentalTypeDropdownSelector)
 		if queryErr == nil && len(dropdowns) > 0 {
 			expanded, attrErr := dropdowns[0].Attribute("aria-expanded")
@@ -161,28 +156,52 @@ func chooseRentalType(page *rod.Page, value string) error {
 	return fmt.Errorf("Facebook did not confirm the rental type selection")
 }
 
-func waitForRentalTypeDropdown(page *rod.Page) (*rod.Element, error) {
+func waitForRentalTypeOptions(page *rod.Page) ([]*rod.Element, error) {
 	startedAt := time.Now()
 	lastLog := time.Time{}
 
 	for {
-		dropdowns, err := page.Elements(rentalTypeDropdownSelector)
-		if err != nil {
-			return nil, fmt.Errorf("find rental type dropdown: %w", err)
+		if WaitForInternet() {
+			if err := setFormDropdownOpen(page, rentalTypeDropdownSelector, "rental type", true); err != nil {
+				if ResumeAfterConnectionError(err) {
+					continue
+				}
+				return nil, fmt.Errorf("reopen rental type dropdown after reconnection: %w", err)
+			}
+			startedAt = time.Now()
+			lastLog = time.Time{}
 		}
-		if len(dropdowns) > 0 {
-			Logger.Info("RENTAL TYPE DROPDOWN READY", "DROPDOWNS_FOUND", len(dropdowns))
-			return dropdowns[0], nil
+		options, err := page.Elements(`[role="listbox"] [role="option"]`)
+		if err != nil {
+			optionErr := fmt.Errorf("find rental type options: %w", err)
+			if ResumeAfterConnectionError(optionErr) {
+				if reopenErr := setFormDropdownOpen(page, rentalTypeDropdownSelector, "rental type", true); reopenErr != nil {
+					if ResumeAfterConnectionError(reopenErr) {
+						continue
+					}
+					return nil, fmt.Errorf("reopen rental type dropdown after reconnection: %w", reopenErr)
+				}
+				startedAt = time.Now()
+				lastLog = time.Time{}
+				continue
+			}
+			return nil, optionErr
+		}
+		if len(options) == 4 {
+			return options, nil
 		}
 		if lastLog.IsZero() || time.Since(lastLog) >= 15*time.Second {
 			Logger.Info(
-				"WAITING FOR RENTAL FORM",
+				"WAITING FOR RENTAL TYPE OPTIONS",
 				"WAITED", time.Since(startedAt).Round(time.Second),
-				"SELECTOR", rentalTypeDropdownSelector,
+				"OPTIONS_FOUND", len(options),
 			)
 			lastLog = time.Now()
 		}
-		time.Sleep(time.Second)
+		if time.Since(startedAt) >= 60*time.Second {
+			return nil, fmt.Errorf("unsupported rental-type menu: found %d options, want 4", len(options))
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 )
 
 const marketplaceVehicleURL = "https://web.facebook.com/marketplace/create/vehicle"
+const vehicleFormDropdownSelector = `[role="main"] label[role="combobox"][aria-haspopup="listbox"]`
 
 var vehicleDropdownOptions = map[string][]string{
 	"vehicle type":      {"Car/Truck"},
@@ -20,7 +21,17 @@ var vehicleDropdownOptions = map[string][]string{
 	"transmission":      {"Manual transmission", "Automatic transmission"},
 }
 
-func CreateVehicleListing(page *rod.Page, vehicle VehicleListing, listingIndex int) error {
+func CreateVehicleListing(page *rod.Page, vehicle VehicleListing, listingIndex int) (err error) {
+	retrySafe := true
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("create vehicle listing: %v", recovered)
+		}
+		if err != nil {
+			err = &listingAttemptError{err: err, retrySafe: retrySafe}
+		}
+	}()
+
 	if err := validateVehicleListing(vehicle); err != nil {
 		return err
 	}
@@ -31,11 +42,8 @@ func CreateVehicleListing(page *rod.Page, vehicle VehicleListing, listingIndex i
 		return fmt.Errorf("vehicle listing exceeds Facebook's 20-photo limit")
 	}
 
-	if err := page.Navigate(marketplaceVehicleURL); err != nil {
+	if err := navigateWithReconnect(page, marketplaceVehicleURL); err != nil {
 		return fmt.Errorf("navigate to the vehicle listing form: %w", err)
-	}
-	if err := page.WaitLoad(); err != nil {
-		return fmt.Errorf("wait for the vehicle listing form: %w", err)
 	}
 	Logger.Info("NAVIGATED TO CREATE VEHICLE LISTING PAGE")
 
@@ -116,7 +124,9 @@ func CreateVehicleListing(page *rod.Page, vehicle VehicleListing, listingIndex i
 	}
 
 	title := strings.TrimSpace(strings.Join([]string{vehicle.Year, vehicle.Make, vehicle.Model}, " "))
-	finishMarketplaceListing(page, listingIndex, title, "vehicle")
+	finishMarketplaceListing(page, listingIndex, title, "vehicle", func() {
+		retrySafe = false
+	})
 	return nil
 }
 
@@ -149,11 +159,7 @@ func chooseVehicleDropdown(page *rod.Page, fieldName, value string) error {
 		return err
 	}
 
-	dropdown, err := waitForVehicleDropdown(page, fieldName)
-	if err != nil {
-		return err
-	}
-	if err := dropdown.Click(proto.InputMouseButtonLeft, 1); err != nil {
+	if err := setFormDropdownOpen(page, vehicleFormDropdownSelector, fieldName, false); err != nil {
 		return fmt.Errorf("open vehicle %s dropdown: %w", fieldName, err)
 	}
 
@@ -186,38 +192,35 @@ func chooseVehicleDropdown(page *rod.Page, fieldName, value string) error {
 	return nil
 }
 
-func waitForVehicleDropdown(page *rod.Page, fieldName string) (*rod.Element, error) {
-	startedAt := time.Now()
-	lastLog := time.Time{}
-	for {
-		dropdowns, err := page.Elements(`[role="main"] label[role="combobox"][aria-haspopup="listbox"]`)
-		if err != nil {
-			return nil, fmt.Errorf("find vehicle dropdowns: %w", err)
-		}
-		for _, dropdown := range dropdowns {
-			text, err := dropdown.Text()
-			if err != nil {
-				return nil, fmt.Errorf("read vehicle dropdown %q: %w", fieldName, err)
-			}
-			if strings.EqualFold(vehicleDropdownPrimaryLabel(text), fieldName) {
-				return dropdown, nil
-			}
-		}
-		if lastLog.IsZero() || time.Since(lastLog) >= 15*time.Second {
-			Logger.Info("WAITING FOR VEHICLE DROPDOWN", "FIELD", fieldName, "WAITED", time.Since(startedAt).Round(time.Second))
-			lastLog = time.Now()
-		}
-		time.Sleep(time.Second)
-	}
-}
-
 func waitForVehicleDropdownOptions(page *rod.Page, fieldName string) ([]*rod.Element, error) {
 	startedAt := time.Now()
 	lastLog := time.Time{}
 	for {
+		if WaitForInternet() {
+			if err := setFormDropdownOpen(page, vehicleFormDropdownSelector, fieldName, true); err != nil {
+				if ResumeAfterConnectionError(err) {
+					continue
+				}
+				return nil, fmt.Errorf("reopen vehicle %s dropdown after reconnection: %w", fieldName, err)
+			}
+			startedAt = time.Now()
+			lastLog = time.Time{}
+		}
 		options, err := page.Elements(`[role="listbox"] [role="option"]`)
 		if err != nil {
-			return nil, fmt.Errorf("find Facebook %s options: %w", fieldName, err)
+			optionErr := fmt.Errorf("find Facebook %s options: %w", fieldName, err)
+			if ResumeAfterConnectionError(optionErr) {
+				if reopenErr := setFormDropdownOpen(page, vehicleFormDropdownSelector, fieldName, true); reopenErr != nil {
+					if ResumeAfterConnectionError(reopenErr) {
+						continue
+					}
+					return nil, fmt.Errorf("reopen vehicle %s dropdown after reconnection: %w", fieldName, reopenErr)
+				}
+				startedAt = time.Now()
+				lastLog = time.Time{}
+				continue
+			}
+			return nil, optionErr
 		}
 		if len(options) > 0 {
 			return options, nil
@@ -226,13 +229,17 @@ func waitForVehicleDropdownOptions(page *rod.Page, fieldName string) ([]*rod.Ele
 			Logger.Info("WAITING FOR VEHICLE DROPDOWN OPTIONS", "FIELD", fieldName, "WAITED", time.Since(startedAt).Round(time.Second))
 			lastLog = time.Now()
 		}
+		if time.Since(startedAt) >= 60*time.Second {
+			return nil, fmt.Errorf("timed out waiting for Facebook %s dropdown options", fieldName)
+		}
 		time.Sleep(time.Second)
 	}
 }
 
 func waitForVehicleDropdownSelection(page *rod.Page, fieldName, expected string) error {
 	for range 50 {
-		dropdowns, err := page.Elements(`[role="main"] label[role="combobox"][aria-haspopup="listbox"]`)
+		WaitForInternet()
+		dropdowns, err := page.Elements(vehicleFormDropdownSelector)
 		if err == nil {
 			for _, dropdown := range dropdowns {
 				text, textErr := dropdown.Text()
@@ -263,6 +270,7 @@ func waitForVehicleTextField(page *rod.Page, fieldName string) (*rod.Element, er
 	startedAt := time.Now()
 	lastLog := time.Time{}
 	for {
+		WaitForInternet()
 		labels, err := page.Elements(`[role="main"] label`)
 		if err != nil {
 			return nil, fmt.Errorf("find vehicle form labels: %w", err)

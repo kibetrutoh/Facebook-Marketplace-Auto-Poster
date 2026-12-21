@@ -1,6 +1,70 @@
 package utils
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
+
+func TestRetryAudienceGroupSelectionResumesCurrentGroupAfterReconnect(t *testing.T) {
+	simulatedDisconnect := errors.New("simulated connection drop")
+	attempts := 0
+	waitCalls := 0
+	resumeCalls := 0
+	checked, disabled, err := retryAudienceGroupSelection(
+		"group-a",
+		func() (bool, bool, error) {
+			attempts++
+			if attempts == 1 {
+				return false, false, simulatedDisconnect
+			}
+			return true, false, nil
+		},
+		func() { waitCalls++ },
+		func(err error) bool {
+			resumeCalls++
+			return err == simulatedDisconnect
+		},
+	)
+	if err != nil {
+		t.Fatalf("retryAudienceGroupSelection() error = %v", err)
+	}
+	if !checked || disabled {
+		t.Fatalf("retryAudienceGroupSelection() = (%t, %t), want (true, false)", checked, disabled)
+	}
+	if attempts != 2 || waitCalls != 2 || resumeCalls != 1 {
+		t.Fatalf("attempts/waits/resumes = %d/%d/%d, want 2/2/1", attempts, waitCalls, resumeCalls)
+	}
+}
+
+func TestRetryAudienceGroupSelectionReturnsNonConnectionError(t *testing.T) {
+	wantErr := errors.New("simulated selection failure")
+	attempts := 0
+	_, _, err := retryAudienceGroupSelection(
+		"group-a",
+		func() (bool, bool, error) {
+			attempts++
+			return false, false, wantErr
+		},
+		func() {},
+		func(error) bool { return false },
+	)
+	if err != wantErr {
+		t.Fatalf("retryAudienceGroupSelection() error = %v, want %v", err, wantErr)
+	}
+	if attempts != 1 {
+		t.Fatalf("selection attempts = %d, want 1", attempts)
+	}
+}
+
+func TestAudienceGroupKeyDisambiguatesDuplicateNames(t *testing.T) {
+	nameCounts := make(map[string]int)
+	if got := audienceGroupKey("Group A", 0, nameCounts); got != "group a" {
+		t.Fatalf("first audienceGroupKey() = %q, want %q", got, "group a")
+	}
+	if got := audienceGroupKey("group a", 1, nameCounts); got != "group a#2" {
+		t.Fatalf("second audienceGroupKey() = %q, want %q", got, "group a#2")
+	}
+}
 
 func TestGroupSelectionCycleUsesEachGroupBeforeRepeating(t *testing.T) {
 	cycle := groupSelectionCycle{}
