@@ -31,11 +31,19 @@ func main() {
 		os.Exit(2)
 	}
 
+	utils.Logger.Info("LOOKING FOR LISTINGS", "PATH", config.listingsPath)
+	listings, err := utils.GetListings(config.listingsPath)
+	if err != nil {
+		utils.Logger.Error("FAILED TO VALIDATE LISTINGS: " + err.Error())
+		os.Exit(1)
+	}
+	utils.Logger.Info("LOADED LISTINGS", "COUNT", len(listings))
+
 	utils.StartConnectivityMonitor()
 	utils.WaitForInternet()
 	runStartedAt := time.Now()
 	utils.Logger.Info("STARTING POSTING RUN")
-	if keepBrowserOpen := runPostingRun(config); keepBrowserOpen {
+	if keepBrowserOpen := runPostingRun(config, listings); keepBrowserOpen {
 		utils.Logger.Info("POSTING RUN PAUSED FOR DEBUGGING", "ACTION", "Stop the process after debugging")
 		select {}
 	}
@@ -43,7 +51,7 @@ func main() {
 	utils.Logger.Info("POSTING RUN COMPLETED", "DURATION", time.Since(runStartedAt).Round(time.Second))
 }
 
-func runPostingRun(config appConfig) (leaveBrowserOpen bool) {
+func runPostingRun(config appConfig, listings []utils.Listing) (leaveBrowserOpen bool) {
 	var browser *rod.Browser
 	var page *rod.Page
 	defer func() {
@@ -71,18 +79,6 @@ func runPostingRun(config appConfig) (leaveBrowserOpen bool) {
 		}
 	}()
 	browser, page = utils.Login()
-
-	listingsPath := config.listingsPath
-
-	utils.Logger.Info("LOOKING FOR LISTINGS", "PATH", listingsPath)
-
-	listings, err := utils.GetListings(listingsPath)
-	if err != nil {
-		utils.Logger.Error("FAILED TO LOAD LISTINGS", "PATH", listingsPath, "ERR", err)
-		return
-	}
-
-	utils.Logger.Info("LOADED LISTINGS", "COUNT", len(listings))
 
 	startedAt := time.Now()
 	createdListings := 0

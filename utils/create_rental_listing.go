@@ -10,7 +10,12 @@ import (
 )
 
 const marketplaceRentalURL = "https://web.facebook.com/marketplace/create/rental"
-const rentalTypeDropdownSelector = `[role="main"] label[role="combobox"][aria-haspopup="listbox"]`
+
+const (
+	rentalTypeDropdownSelector = `[role="main"] [role="combobox"][aria-haspopup="listbox"]`
+	rentalTextFieldsSelector   = `[role="main"] input[type="text"]:not([role="combobox"])`
+	rentalDescriptionSelector  = `[role="main"] textarea`
+)
 
 func CreateHouseRentalListing(page *rod.Page, rental HouseRental, listingIndex int) (err error) {
 	retrySafe := true
@@ -32,30 +37,28 @@ func CreateHouseRentalListing(page *rod.Page, rental HouseRental, listingIndex i
 	if len(rental.Images) > 50 {
 		return fmt.Errorf("house rental listing exceeds Facebook's 50-photo limit")
 	}
-
 	if err := navigateWithReconnect(page, marketplaceRentalURL); err != nil {
 		return fmt.Errorf("navigate to the house rental form: %w", err)
 	}
 	Logger.Info("NAVIGATED TO CREATE HOUSE RENTAL PAGE")
 
+	if err := waitForRentalFormReady(page); err != nil {
+		return err
+	}
+
 	if err := chooseRentalType(page, rental.RentalType); err != nil {
 		return err
 	}
 
-	photoInput, err := page.Element(`[role="main"] input[type="file"][accept*="image/"]`)
-	if err != nil {
-		return fmt.Errorf("find the rental photo input: %w", err)
+	if err := uploadListingImages(page, rental.Images, "rental"); err != nil {
+		return err
 	}
-	if err := photoInput.SetFiles(rental.Images); err != nil {
-		return fmt.Errorf("upload rental photos: %w", err)
-	}
-	Logger.Info("RENTAL PHOTOS UPLOADED", "COUNT", len(rental.Images))
 
 	if err := selectMarketplaceLocation(page, rental.Location); err != nil {
 		return err
 	}
 
-	textFields, err := page.Elements(`[role="main"] input[type="text"]:not([role="combobox"])`)
+	textFields, err := page.Elements(rentalTextFieldsSelector)
 	if err != nil {
 		return fmt.Errorf("find rental text fields: %w", err)
 	}
@@ -76,7 +79,7 @@ func CreateHouseRentalListing(page *rod.Page, rental HouseRental, listingIndex i
 		}
 	}
 
-	descriptions, err := page.Elements(`[role="main"] textarea`)
+	descriptions, err := page.Elements(rentalDescriptionSelector)
 	if err != nil {
 		return fmt.Errorf("find rental description field: %w", err)
 	}
@@ -109,6 +112,97 @@ func CreateHouseRentalListing(page *rod.Page, rental HouseRental, listingIndex i
 	return nil
 }
 
+type rentalFormControlCounts struct {
+	rentalTypeDropdowns int
+	locationInputs      int
+	textFields          int
+	descriptions        int
+	photoInputs         int
+}
+
+func (counts rentalFormControlCounts) ready() bool {
+	return counts.rentalTypeDropdowns > 0 &&
+		counts.locationInputs == 1 &&
+		counts.textFields >= 3 &&
+		counts.descriptions == 1 &&
+		counts.photoInputs == 1
+}
+
+func waitForRentalFormReady(page *rod.Page) error {
+	startedAt := time.Now()
+	lastLog := time.Time{}
+
+	for {
+		if WaitForInternet() {
+			startedAt = time.Now()
+			lastLog = time.Time{}
+		}
+
+		counts, err := readRentalFormControlCounts(page)
+		if err != nil {
+			if ResumeAfterConnectionError(err) {
+				startedAt = time.Now()
+				lastLog = time.Time{}
+				continue
+			}
+			return fmt.Errorf("inspect rental form controls: %w", err)
+		}
+		if counts.ready() {
+			Logger.Info(
+				"RENTAL FORM READY",
+				"TYPE_DROPDOWNS", counts.rentalTypeDropdowns,
+				"LOCATION_INPUTS", counts.locationInputs,
+				"TEXT_FIELDS", counts.textFields,
+				"DESCRIPTIONS", counts.descriptions,
+				"PHOTO_INPUTS", counts.photoInputs,
+			)
+			return nil
+		}
+		if lastLog.IsZero() || time.Since(lastLog) >= 15*time.Second {
+			Logger.Info(
+				"WAITING FOR RENTAL FORM CONTROLS",
+				"WAITED", time.Since(startedAt).Round(time.Second),
+				"TYPE_DROPDOWNS", counts.rentalTypeDropdowns,
+				"LOCATION_INPUTS", counts.locationInputs,
+				"TEXT_FIELDS", counts.textFields,
+				"DESCRIPTIONS", counts.descriptions,
+				"PHOTO_INPUTS", counts.photoInputs,
+			)
+			lastLog = time.Now()
+		}
+		if time.Since(startedAt) >= 60*time.Second {
+			return fmt.Errorf(
+				"timed out waiting for rental form controls (type dropdowns=%d, location inputs=%d, text fields=%d, descriptions=%d, photo inputs=%d)",
+				counts.rentalTypeDropdowns, counts.locationInputs, counts.textFields, counts.descriptions, counts.photoInputs,
+			)
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+func readRentalFormControlCounts(page *rod.Page) (rentalFormControlCounts, error) {
+	var counts rentalFormControlCounts
+	controls := []struct {
+		name     string
+		selector string
+		count    *int
+	}{
+		{"rental type dropdowns", rentalTypeDropdownSelector, &counts.rentalTypeDropdowns},
+		{"location inputs", marketplaceLocationInputSelector, &counts.locationInputs},
+		{"text fields", rentalTextFieldsSelector, &counts.textFields},
+		{"description fields", rentalDescriptionSelector, &counts.descriptions},
+		{"photo inputs", marketplacePhotoInputSelector, &counts.photoInputs},
+	}
+	for _, control := range controls {
+		elements, err := page.Elements(control.selector)
+		if err != nil {
+			return rentalFormControlCounts{}, fmt.Errorf("find rental %s: %w", control.name, err)
+		}
+		*control.count = len(elements)
+	}
+	return counts, nil
+}
+
 func rentalTypeOptionIndex(value string) (int, error) {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "house":
@@ -130,7 +224,7 @@ func chooseRentalType(page *rod.Page, value string) error {
 		return err
 	}
 
-	if err := setFormDropdownOpen(page, rentalTypeDropdownSelector, "rental type", false); err != nil {
+	if err := setFormDropdownOpen(page, rentalTypeDropdownSelector, "rental type", 0, false); err != nil {
 		return fmt.Errorf("open rental type dropdown: %w", err)
 	}
 	options, err := waitForRentalTypeOptions(page)
@@ -162,7 +256,7 @@ func waitForRentalTypeOptions(page *rod.Page) ([]*rod.Element, error) {
 
 	for {
 		if WaitForInternet() {
-			if err := setFormDropdownOpen(page, rentalTypeDropdownSelector, "rental type", true); err != nil {
+			if err := setFormDropdownOpen(page, rentalTypeDropdownSelector, "rental type", 0, true); err != nil {
 				if ResumeAfterConnectionError(err) {
 					continue
 				}
@@ -175,7 +269,7 @@ func waitForRentalTypeOptions(page *rod.Page) ([]*rod.Element, error) {
 		if err != nil {
 			optionErr := fmt.Errorf("find rental type options: %w", err)
 			if ResumeAfterConnectionError(optionErr) {
-				if reopenErr := setFormDropdownOpen(page, rentalTypeDropdownSelector, "rental type", true); reopenErr != nil {
+				if reopenErr := setFormDropdownOpen(page, rentalTypeDropdownSelector, "rental type", 0, true); reopenErr != nil {
 					if ResumeAfterConnectionError(reopenErr) {
 						continue
 					}
@@ -206,32 +300,62 @@ func waitForRentalTypeOptions(page *rod.Page) ([]*rod.Element, error) {
 }
 
 func clickNextMarketplaceStep(page *rod.Page) error {
-	buttons, err := page.Elements(`[role="main"] [role="button"]`)
-	if err != nil {
-		return fmt.Errorf("find the listing next-step button: %w", err)
-	}
-	if len(buttons) == 0 {
-		return fmt.Errorf("listing form has no next-step button")
-	}
+	const nextButtonSelector = `[role="main"] [role="button"]`
+	startedAt := time.Now()
+	deadline := startedAt.Add(2 * time.Minute)
+	lastLog := time.Time{}
 
-	next := buttons[len(buttons)-1]
-	ariaDisabled, ariaErr := next.Attribute("aria-disabled")
-	disabled, disabledErr := next.Attribute("disabled")
-	if ariaErr != nil || disabledErr != nil {
-		return fmt.Errorf("could not inspect rental next-step button")
+	for {
+		if WaitForInternet() {
+			startedAt = time.Now()
+			deadline = startedAt.Add(2 * time.Minute)
+			lastLog = time.Time{}
+		}
+
+		buttons, err := page.Elements(nextButtonSelector)
+		if err != nil {
+			if ResumeAfterConnectionError(err) {
+				startedAt = time.Now()
+				deadline = startedAt.Add(2 * time.Minute)
+				lastLog = time.Time{}
+				continue
+			}
+			return fmt.Errorf("find listing next-step button: %w", err)
+		}
+
+		nextDisabled := true
+		if len(buttons) > 0 {
+			next := buttons[len(buttons)-1]
+			ariaDisabled, ariaErr := next.Attribute("aria-disabled")
+			disabled, disabledErr := next.Attribute("disabled")
+			if ariaErr != nil || disabledErr != nil {
+				return fmt.Errorf("inspect listing next-step button state")
+			}
+			nextDisabled = marketplaceNextButtonIsDisabled(ariaDisabled, disabled)
+			if !nextDisabled {
+				if err := next.Click(proto.InputMouseButtonLeft, 1); err != nil {
+					return fmt.Errorf("click listing next-step button: %w", err)
+				}
+				return nil
+			}
+		}
+
+		if lastLog.IsZero() || time.Since(lastLog) >= 15*time.Second {
+			Logger.Info("WAITING FOR FACEBOOK TO ENABLE LISTING NEXT BUTTON",
+				"WAITED", time.Since(startedAt).Round(time.Second),
+				"BUTTONS", len(buttons),
+				"DISABLED", nextDisabled,
+			)
+			lastLog = time.Now()
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("timed out waiting for Facebook to enable the listing Next button")
+		}
+		time.Sleep(time.Second)
 	}
-	if err := rentalNextButtonStateError(ariaDisabled, disabled); err != nil {
-		return err
-	}
-	if err := next.Click(proto.InputMouseButtonLeft, 1); err != nil {
-		return fmt.Errorf("click the rental next-step button: %w", err)
-	}
-	return nil
 }
 
-func rentalNextButtonStateError(ariaDisabled, disabled *string) error {
-	if disabled != nil || ariaDisabled != nil && strings.EqualFold(strings.TrimSpace(*ariaDisabled), "true") {
-		return fmt.Errorf("rental form is not ready to continue; Facebook still reports Next as disabled")
-	}
-	return nil
+func marketplaceNextButtonIsDisabled(ariaDisabled, disabled *string) bool {
+	return disabled != nil ||
+		ariaDisabled != nil && strings.EqualFold(strings.TrimSpace(*ariaDisabled), "true")
 }

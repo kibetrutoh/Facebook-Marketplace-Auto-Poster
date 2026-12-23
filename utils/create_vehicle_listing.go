@@ -11,7 +11,7 @@ import (
 )
 
 const marketplaceVehicleURL = "https://web.facebook.com/marketplace/create/vehicle"
-const vehicleFormDropdownSelector = `[role="main"] label[role="combobox"][aria-haspopup="listbox"]`
+const vehicleFormDropdownSelector = `[role="main"] [role="combobox"][aria-haspopup="listbox"]`
 
 var vehicleDropdownOptions = map[string][]string{
 	"vehicle type":      {"Car/Truck"},
@@ -41,7 +41,6 @@ func CreateVehicleListing(page *rod.Page, vehicle VehicleListing, listingIndex i
 	if len(vehicle.Images) > 20 {
 		return fmt.Errorf("vehicle listing exceeds Facebook's 20-photo limit")
 	}
-
 	if err := navigateWithReconnect(page, marketplaceVehicleURL); err != nil {
 		return fmt.Errorf("navigate to the vehicle listing form: %w", err)
 	}
@@ -51,14 +50,9 @@ func CreateVehicleListing(page *rod.Page, vehicle VehicleListing, listingIndex i
 		return err
 	}
 
-	photoInput, err := page.Element(`[role="main"] input[type="file"][accept*="image/"]`)
-	if err != nil {
-		return fmt.Errorf("find the vehicle photo input: %w", err)
+	if err := uploadListingImages(page, vehicle.Images, "vehicle"); err != nil {
+		return err
 	}
-	if err := photoInput.SetFiles(vehicle.Images); err != nil {
-		return fmt.Errorf("upload vehicle photos: %w", err)
-	}
-	Logger.Info("VEHICLE PHOTOS UPLOADED", "COUNT", len(vehicle.Images))
 
 	if err := selectMarketplaceLocation(page, vehicle.Location); err != nil {
 		return err
@@ -158,8 +152,12 @@ func chooseVehicleDropdown(page *rod.Page, fieldName, value string) error {
 	if err != nil {
 		return err
 	}
+	dropdownIndex, err := vehicleDropdownIndex(fieldName)
+	if err != nil {
+		return err
+	}
 
-	if err := setFormDropdownOpen(page, vehicleFormDropdownSelector, fieldName, false); err != nil {
+	if err := setFormDropdownOpen(page, vehicleFormDropdownSelector, fieldName, dropdownIndex, false); err != nil {
 		return fmt.Errorf("open vehicle %s dropdown: %w", fieldName, err)
 	}
 
@@ -185,11 +183,30 @@ func chooseVehicleDropdown(page *rod.Page, fieldName, value string) error {
 	if err := options[selectedIndex].Click(proto.InputMouseButtonLeft, 1); err != nil {
 		return fmt.Errorf("select Facebook %s %q: %w", fieldName, canonical, err)
 	}
-	if err := waitForVehicleDropdownSelection(page, fieldName, canonical); err != nil {
+	if err := waitForVehicleDropdownSelection(page, fieldName, canonical, dropdownIndex); err != nil {
 		return err
 	}
 	Logger.Info("VEHICLE DROPDOWN SELECTED", "FIELD", fieldName, "VALUE", canonical)
 	return nil
+}
+
+func vehicleDropdownIndex(fieldName string) (int, error) {
+	switch strings.ToLower(strings.TrimSpace(fieldName)) {
+	case "vehicle type":
+		return 0, nil
+	case "year":
+		return 1, nil
+	case "body style":
+		return 2, nil
+	case "vehicle condition":
+		return 3, nil
+	case "fuel type":
+		return 4, nil
+	case "transmission":
+		return 5, nil
+	default:
+		return 0, fmt.Errorf("unsupported vehicle dropdown %q", fieldName)
+	}
 }
 
 func waitForVehicleDropdownOptions(page *rod.Page, fieldName string) ([]*rod.Element, error) {
@@ -197,7 +214,11 @@ func waitForVehicleDropdownOptions(page *rod.Page, fieldName string) ([]*rod.Ele
 	lastLog := time.Time{}
 	for {
 		if WaitForInternet() {
-			if err := setFormDropdownOpen(page, vehicleFormDropdownSelector, fieldName, true); err != nil {
+			dropdownIndex, indexErr := vehicleDropdownIndex(fieldName)
+			if indexErr != nil {
+				return nil, indexErr
+			}
+			if err := setFormDropdownOpen(page, vehicleFormDropdownSelector, fieldName, dropdownIndex, true); err != nil {
 				if ResumeAfterConnectionError(err) {
 					continue
 				}
@@ -210,7 +231,11 @@ func waitForVehicleDropdownOptions(page *rod.Page, fieldName string) ([]*rod.Ele
 		if err != nil {
 			optionErr := fmt.Errorf("find Facebook %s options: %w", fieldName, err)
 			if ResumeAfterConnectionError(optionErr) {
-				if reopenErr := setFormDropdownOpen(page, vehicleFormDropdownSelector, fieldName, true); reopenErr != nil {
+				dropdownIndex, indexErr := vehicleDropdownIndex(fieldName)
+				if indexErr != nil {
+					return nil, indexErr
+				}
+				if reopenErr := setFormDropdownOpen(page, vehicleFormDropdownSelector, fieldName, dropdownIndex, true); reopenErr != nil {
 					if ResumeAfterConnectionError(reopenErr) {
 						continue
 					}
@@ -236,18 +261,14 @@ func waitForVehicleDropdownOptions(page *rod.Page, fieldName string) ([]*rod.Ele
 	}
 }
 
-func waitForVehicleDropdownSelection(page *rod.Page, fieldName, expected string) error {
+func waitForVehicleDropdownSelection(page *rod.Page, fieldName, expected string, dropdownIndex int) error {
 	for range 50 {
 		WaitForInternet()
 		dropdowns, err := page.Elements(vehicleFormDropdownSelector)
-		if err == nil {
-			for _, dropdown := range dropdowns {
-				text, textErr := dropdown.Text()
-				if textErr == nil &&
-					strings.EqualFold(vehicleDropdownPrimaryLabel(text), fieldName) &&
-					strings.EqualFold(vehicleDropdownSelectedValue(text), expected) {
-					return nil
-				}
+		if err == nil && len(dropdowns) > dropdownIndex {
+			text, textErr := dropdowns[dropdownIndex].Text()
+			if textErr == nil && strings.EqualFold(vehicleDropdownSelectedValue(text), expected) {
+				return nil
 			}
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -256,11 +277,11 @@ func waitForVehicleDropdownSelection(page *rod.Page, fieldName, expected string)
 }
 
 func fillVehicleTextField(page *rod.Page, fieldName, value string) error {
-	label, err := waitForVehicleTextField(page, fieldName)
+	field, err := waitForVehicleTextField(page, fieldName)
 	if err != nil {
 		return err
 	}
-	if err := label.Input(value); err != nil {
+	if err := field.Input(value); err != nil {
 		return fmt.Errorf("fill vehicle %s: %w", fieldName, err)
 	}
 	return nil
@@ -271,32 +292,65 @@ func waitForVehicleTextField(page *rod.Page, fieldName string) (*rod.Element, er
 	lastLog := time.Time{}
 	for {
 		WaitForInternet()
-		labels, err := page.Elements(`[role="main"] label`)
-		if err != nil {
-			return nil, fmt.Errorf("find vehicle form labels: %w", err)
-		}
-		for _, label := range labels {
-			text, err := label.Text()
+		if fieldName == "description" {
+			fields, err := page.Elements(`[role="main"] textarea`)
 			if err != nil {
-				return nil, fmt.Errorf("read vehicle form label %q: %w", fieldName, err)
+				return nil, fmt.Errorf("find vehicle description field: %w", err)
 			}
-			if strings.EqualFold(vehicleDropdownPrimaryLabel(text), fieldName) {
-				return label, nil
+			if len(fields) == 1 {
+				return fields[0], nil
+			}
+			if len(fields) > 1 {
+				return nil, fmt.Errorf("unsupported vehicle form: found %d description fields, want 1", len(fields))
+			}
+		} else {
+			index, err := vehicleTextFieldIndex(fieldName)
+			if err != nil {
+				return nil, err
+			}
+			fields, err := page.Elements(`[role="main"] input[type="text"]:not([role="combobox"])`)
+			if err != nil {
+				return nil, fmt.Errorf("find vehicle text fields: %w", err)
+			}
+			if len(fields) > index {
+				return fields[index], nil
 			}
 		}
 		if lastLog.IsZero() || time.Since(lastLog) >= 15*time.Second {
 			Logger.Info("WAITING FOR VEHICLE FORM FIELD", "FIELD", fieldName, "WAITED", time.Since(startedAt).Round(time.Second))
 			lastLog = time.Now()
 		}
+		if time.Since(startedAt) >= 60*time.Second {
+			return nil, fmt.Errorf("timed out waiting for vehicle form field %q", fieldName)
+		}
 		time.Sleep(time.Second)
 	}
 }
 
+func vehicleTextFieldIndex(fieldName string) (int, error) {
+	switch fieldName {
+	case "make":
+		return 0, nil
+	case "model":
+		return 1, nil
+	case "mileage":
+		return 2, nil
+	case "price":
+		return 3, nil
+	default:
+		return 0, fmt.Errorf("unsupported vehicle text field %q", fieldName)
+	}
+}
+
 func setVehicleCleanTitle(page *rod.Page, cleanTitle bool) error {
-	checkbox, err := page.Element(`[role="main"] input[type="checkbox"][aria-label="This vehicle has a clean title."]`)
+	checkboxes, err := page.Elements(`[role="main"] input[type="checkbox"]:not([role="switch"])`)
 	if err != nil {
 		return fmt.Errorf("find vehicle clean-title checkbox: %w", err)
 	}
+	if len(checkboxes) != 1 {
+		return fmt.Errorf("unsupported vehicle form: found %d checkboxes, want 1", len(checkboxes))
+	}
+	checkbox := checkboxes[0]
 	checked, err := checkbox.Property("checked")
 	if err != nil {
 		return fmt.Errorf("read vehicle clean-title checkbox: %w", err)
@@ -304,7 +358,7 @@ func setVehicleCleanTitle(page *rod.Page, cleanTitle bool) error {
 	if checked.Bool() == cleanTitle {
 		return nil
 	}
-	label, err := page.Element(`[role="main"] label:has(input[type="checkbox"][aria-label="This vehicle has a clean title."])`)
+	label, err := page.Element(`[role="main"] label:has(input[type="checkbox"]:not([role="switch"]))`)
 	if err != nil {
 		return fmt.Errorf("find vehicle clean-title control: %w", err)
 	}
@@ -319,14 +373,6 @@ func setVehicleCleanTitle(page *rod.Page, cleanTitle bool) error {
 		return fmt.Errorf("Facebook did not confirm clean-title state %t", cleanTitle)
 	}
 	return nil
-}
-
-func vehicleDropdownPrimaryLabel(text string) string {
-	lines := strings.Split(text, "\n")
-	if len(lines) == 0 {
-		return ""
-	}
-	return strings.ToLower(strings.TrimSpace(lines[0]))
 }
 
 func vehicleDropdownSelectedValue(text string) string {

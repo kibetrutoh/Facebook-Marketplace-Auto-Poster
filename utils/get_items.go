@@ -65,6 +65,8 @@ type Listing struct {
 	Vehicle VehicleListing
 }
 
+const itemImageLimit = 10
+
 var listingInfoKeys = map[string]struct{}{
 	"listing_type":        {},
 	"rental_type":         {},
@@ -131,7 +133,7 @@ func GetListings(path string) ([]Listing, error) {
 			return nil, fmt.Errorf("listing folder %q: %w", entry.Name(), err)
 		}
 
-		imageLimit := 6
+		imageLimit := itemImageLimit
 		if listingType == ListingHouses {
 			imageLimit = 50
 		} else if listingType == ListingVehicles {
@@ -139,7 +141,7 @@ func GetListings(path string) ([]Listing, error) {
 		}
 		images, err := listingImages(folderPath, imageLimit)
 		if err != nil {
-			return nil, fmt.Errorf("read listing files %q: %w", folderPath, err)
+			return nil, fmt.Errorf("listing %q: %w", entry.Name(), err)
 		}
 
 		switch listingType {
@@ -357,6 +359,10 @@ func listingImages(folderPath string, limit int) ([]string, error) {
 		if entry.IsDir() || strings.EqualFold(filepath.Ext(entry.Name()), ".txt") {
 			continue
 		}
+		extension := strings.ToLower(filepath.Ext(entry.Name()))
+		if isListingVideoExtension(extension) {
+			continue
+		}
 		path := filepath.Join(folderPath, entry.Name())
 		images = append(images, path)
 
@@ -386,6 +392,18 @@ func listingImages(folderPath string, limit int) ([]string, error) {
 		images = images[:limit]
 	}
 	return images, nil
+}
+
+func isListingVideoExtension(extension string) bool {
+	switch strings.ToLower(extension) {
+	case ".3g2", ".3gp", ".3gpp", ".asf", ".avi", ".dat", ".divx", ".dv", ".f4v", ".flv",
+		".m2ts", ".m4v", ".m4p", ".mkv", ".mod", ".mov", ".mp4", ".mpe", ".mpeg",
+		".mpeg4", ".mpg", ".mts", ".nsv", ".ogm", ".ogv", ".qt", ".tod", ".ts", ".vob",
+		".webm", ".wmv":
+		return true
+	default:
+		return false
+	}
 }
 
 type numberedImage struct {

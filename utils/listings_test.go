@@ -167,6 +167,27 @@ description: Mazda vehicle
 	}
 }
 
+func TestGetListingsIgnoresVideoFiles(t *testing.T) {
+	root := t.TempDir()
+	writeListingFixture(t, root, "phone", "listing_type: items\ntitle: phone\n")
+	for _, name := range []string{"clip.mp4", "clip.MP4", "clip.mov", "clip.webm"} {
+		if err := os.WriteFile(filepath.Join(root, "phone", name), []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	listings, err := GetListings(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listings) != 1 || listings[0].Type != ListingItems {
+		t.Fatalf("GetListings returned unexpected listings: %+v", listings)
+	}
+	if got := listings[0].Item.Images; len(got) != 1 || filepath.Base(got[0]) != "photo.jpg" {
+		t.Fatalf("listing photos = %v, want only photo.jpg", got)
+	}
+}
+
 func TestConfiguredVehicleSamples(t *testing.T) {
 	root := os.Getenv("VEHICLE_SAMPLE_ROOT")
 	if root == "" {
@@ -224,6 +245,51 @@ func TestVehicleDropdownValuesMustMatchFacebookOptions(t *testing.T) {
 	}
 }
 
+func TestVehicleFormFieldIndexes(t *testing.T) {
+	for _, test := range []struct {
+		field string
+		index int
+	}{
+		{"vehicle type", 0},
+		{"year", 1},
+		{"body style", 2},
+		{"vehicle condition", 3},
+		{"fuel type", 4},
+		{"transmission", 5},
+	} {
+		t.Run(test.field+" dropdown", func(t *testing.T) {
+			got, err := vehicleDropdownIndex(test.field)
+			if err != nil || got != test.index {
+				t.Fatalf("vehicleDropdownIndex(%q) = %d, %v; want %d", test.field, got, err, test.index)
+			}
+		})
+	}
+
+	for _, test := range []struct {
+		field string
+		index int
+	}{
+		{"make", 0},
+		{"model", 1},
+		{"mileage", 2},
+		{"price", 3},
+	} {
+		t.Run(test.field+" text field", func(t *testing.T) {
+			got, err := vehicleTextFieldIndex(test.field)
+			if err != nil || got != test.index {
+				t.Fatalf("vehicleTextFieldIndex(%q) = %d, %v; want %d", test.field, got, err, test.index)
+			}
+		})
+	}
+
+	if _, err := vehicleDropdownIndex("unknown"); err == nil {
+		t.Fatal("unsupported vehicle dropdown was accepted")
+	}
+	if _, err := vehicleTextFieldIndex("unknown"); err == nil {
+		t.Fatal("unsupported vehicle text field was accepted")
+	}
+}
+
 func TestGetItemsFiltersMixedListings(t *testing.T) {
 	root := t.TempDir()
 	writeListingFixture(t, root, "phone", "listing_type: items\ntitle: phone\n")
@@ -270,7 +336,7 @@ description: Rental
 		t.Fatal(err)
 	}
 	for _, listing := range listings {
-		want := 6
+		want := 10
 		if listing.Type == ListingHouses {
 			want = 50
 		}
@@ -284,12 +350,25 @@ description: Rental
 	}
 }
 
+func TestCreateListingRejectsMoreThanTenPhotos(t *testing.T) {
+	retrySafe, err := CreateListing(nil, Item{Images: make([]string, 11)}, 0)
+	if err == nil {
+		t.Fatal("item listing with more than 10 photos was accepted")
+	}
+	if !retrySafe {
+		t.Fatal("photo limit validation should be safe to retry")
+	}
+}
+
 func TestListingImagesSortsNumberedPhotosBeforeApplyingLimit(t *testing.T) {
 	folder := t.TempDir()
 	for _, name := range []string{"10.jpg", "2.jpg", "0.jpg", "1.jpg"} {
 		if err := os.WriteFile(filepath.Join(folder, name), []byte("fixture"), 0o600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := os.WriteFile(filepath.Join(folder, "clip.mp4"), []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 
 	images, err := listingImages(folder, 3)
@@ -324,6 +403,52 @@ func TestRentalTypeOptionIndex(t *testing.T) {
 	}
 	if _, err := rentalTypeOptionIndex("Villa"); err == nil {
 		t.Fatal("unsupported rental type was accepted")
+	}
+}
+
+func TestRentalFormControlCountsReady(t *testing.T) {
+	tests := []struct {
+		name   string
+		counts rentalFormControlCounts
+		want   bool
+	}{
+		{
+			name:   "complete rental form",
+			counts: rentalFormControlCounts{rentalTypeDropdowns: 5, locationInputs: 1, textFields: 4, descriptions: 1, photoInputs: 1},
+			want:   true,
+		},
+		{
+			name:   "missing rental type",
+			counts: rentalFormControlCounts{locationInputs: 1, textFields: 4, descriptions: 1, photoInputs: 1},
+		},
+		{
+			name:   "missing location",
+			counts: rentalFormControlCounts{rentalTypeDropdowns: 5, textFields: 4, descriptions: 1, photoInputs: 1},
+		},
+		{
+			name:   "missing standard text field",
+			counts: rentalFormControlCounts{rentalTypeDropdowns: 5, locationInputs: 1, textFields: 2, descriptions: 1, photoInputs: 1},
+		},
+		{
+			name:   "missing description",
+			counts: rentalFormControlCounts{rentalTypeDropdowns: 5, locationInputs: 1, textFields: 4, photoInputs: 1},
+		},
+		{
+			name:   "missing photo input",
+			counts: rentalFormControlCounts{rentalTypeDropdowns: 5, locationInputs: 1, textFields: 4, descriptions: 1},
+		},
+		{
+			name:   "duplicate location fields",
+			counts: rentalFormControlCounts{rentalTypeDropdowns: 5, locationInputs: 2, textFields: 4, descriptions: 1, photoInputs: 1},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := test.counts.ready(); got != test.want {
+				t.Fatalf("rentalFormControlCounts.ready() = %t, want %t", got, test.want)
+			}
+		})
 	}
 }
 
@@ -387,18 +512,21 @@ func TestBestRentalLocationOptionRejectsNoMatch(t *testing.T) {
 	}
 }
 
-func TestDisabledRentalNextButtonReturnsError(t *testing.T) {
+func TestMarketplaceNextButtonDisabledState(t *testing.T) {
 	disabledState := "true"
-	if err := rentalNextButtonStateError(&disabledState, nil); err == nil {
-		t.Fatal("disabled rental next button did not return an error")
+	if !marketplaceNextButtonIsDisabled(&disabledState, nil) {
+		t.Fatal("aria-disabled=true was not recognized")
 	}
-
+	disabledAttribute := ""
+	if !marketplaceNextButtonIsDisabled(nil, &disabledAttribute) {
+		t.Fatal("disabled attribute was not recognized")
+	}
 	enabledState := "false"
-	if err := rentalNextButtonStateError(&enabledState, nil); err != nil {
-		t.Fatalf("enabled rental next button returned an error: %v", err)
+	if marketplaceNextButtonIsDisabled(&enabledState, nil) {
+		t.Fatal("aria-disabled=false was treated as disabled")
 	}
-	if err := rentalNextButtonStateError(nil, nil); err != nil {
-		t.Fatalf("button without disabled attributes returned an error: %v", err)
+	if marketplaceNextButtonIsDisabled(nil, nil) {
+		t.Fatal("button without disabled attributes was treated as disabled")
 	}
 }
 

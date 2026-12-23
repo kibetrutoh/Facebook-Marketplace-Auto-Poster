@@ -53,7 +53,8 @@ browser's profile keeps the session for future runs.
 ## Listing folders
 
 Put each listing in its own subfolder under the listings directory. Each
-subfolder needs an `info.txt` file and its photos. Set `listing_type` to
+subfolder needs an `info.txt` file and at least one photo. Video files in the
+folder are ignored. Set `listing_type` to
 `items`, `houses`, or `vehicles` (values are case-insensitive).
 
 Item fields include `title`, `price`, `category`, `condition`, `description`,
@@ -64,7 +65,7 @@ and `description`. Vehicles require `vehicle_type`, `location`, `year`, `make`,
 `fuel_type`, `transmission`, and `description`.
 
 Numbered photos such as `0.jpg`, `1.png`, and `2.webp` upload in numeric order.
-Limits are 6 photos for items, 50 for rentals, and 20 for vehicles.
+Limits are 10 photos for items, 50 for rentals, and 20 for vehicles.
 
 ## Configuration
 
